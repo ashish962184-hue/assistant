@@ -97,11 +97,11 @@ class StealthOverlayApp:
         x_pos = max(20, screen_w - 430)
         self.root.geometry(f"410x560+{x_pos}+20")
         self.root.pack_propagate(False)
-        self.root.configure(bg="#0b0e13", highlightthickness=1, highlightbackground="#232b38")
+        self.root.configure(bg="#ffffff", highlightthickness=1, highlightbackground="#cbd5e1")
         self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", 0.78)
-        self.root.bind("<Enter>", lambda _e: self.root.attributes("-alpha", 0.95))
-        self.root.bind("<Leave>", lambda _e: self.root.attributes("-alpha", 0.78))
+        self.root.attributes("-alpha", 0.86)
+        self.root.bind("<Enter>", lambda _e: self.root.attributes("-alpha", 0.97))
+        self.root.bind("<Leave>", lambda _e: self.root.attributes("-alpha", 0.86))
 
         self.capture_hidden = apply_capture_exclusion(self.root)
         self.no_activate = apply_no_activate_style(self.root)
@@ -120,15 +120,16 @@ class StealthOverlayApp:
         return headers
 
     def _build_ui(self) -> None:
-        self.bg = "#0b0e13"
-        self.card = "#141922"
-        self.pill = "#1b2230"
-        self.fg = "#e2e8f0"
-        self.muted = "#64748b"
-        self.accent = "#2563eb"
-        self.active_bg = "#252f42"
+        # Match Browser Assistant's frosted monochrome floating panel palette
+        self.bg = "#ffffff"
+        self.card = "#f3f5f8"
+        self.pill = "#e2e8f0"
+        self.fg = "#111315"
+        self.muted = "#4b5259"
+        self.accent = "#111315"
+        self.active_bg = "#111315"
 
-        header = tk.Frame(self.root, bg=self.bg, padx=12, pady=8)
+        header = tk.Frame(self.root, bg=self.bg, padx=12, pady=10)
         header.pack(fill="x")
         self._drag_offset = (0, 0)
 
@@ -141,57 +142,71 @@ class StealthOverlayApp:
         header.bind("<ButtonPress-1>", start_drag)
         header.bind("<B1-Motion>", on_drag)
 
-        dot_color = "#10b981" if self.capture_hidden else self.muted
-        tk.Label(header, text="●", bg=self.bg, fg=dot_color, font=("Segoe UI", 8)).pack(side="left", padx=(0, 5))
-        title_lbl = tk.Label(header, text="Notes", bg=self.bg, fg=self.fg, font=("Segoe UI", 9, "bold"))
+        mark = tk.Label(
+            header, text="BA", bg=self.card, fg=self.fg,
+            font=("Segoe UI", 8, "bold"), padx=6, pady=3,
+            highlightthickness=1, highlightbackground="#cbd5e1",
+        )
+        mark.pack(side="left", padx=(0, 8))
+        mark.bind("<ButtonPress-1>", start_drag)
+        mark.bind("<B1-Motion>", on_drag)
+
+        title_lbl = tk.Label(header, text="Browser Assistant", bg=self.bg, fg=self.fg, font=("Segoe UI", 10, "bold"))
         title_lbl.pack(side="left")
         title_lbl.bind("<ButtonPress-1>", start_drag)
         title_lbl.bind("<B1-Motion>", on_drag)
 
+        dot_color = "#15803d" if self.capture_hidden else self.muted
+        tk.Label(header, text="●", bg=self.bg, fg=dot_color, font=("Segoe UI", 8)).pack(side="left", padx=(6, 0))
+
         tk.Button(
             header, text="×", command=self.toggle_visibility,
-            bg=self.card, fg=self.muted, activeforeground=self.fg, activebackground=self.pill,
-            relief="flat", padx=7, pady=1, font=("Segoe UI", 9, "bold"), bd=0,
+            bg=self.card, fg=self.fg, activeforeground=self.fg, activebackground=self.pill,
+            relief="flat", padx=7, pady=2, font=("Segoe UI", 9, "bold"), bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1",
         ).pack(side="right", padx=(6, 0))
         tk.Button(
             header, text="Copy", command=self.copy_code,
-            bg=self.card, fg=self.fg, activebackground=self.pill, activeforeground="#ffffff",
-            relief="flat", padx=8, pady=1, font=("Segoe UI", 8, "bold"), bd=0,
+            bg=self.card, fg=self.fg, activebackground=self.pill, activeforeground=self.fg,
+            relief="flat", padx=8, pady=2, font=("Segoe UI", 8, "bold"), bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1",
         ).pack(side="right")
 
-        # Sleek pill tabs
-        tab_bar = tk.Frame(self.root, bg=self.bg, padx=12, pady=2)
-        tab_bar.pack(fill="x")
+        # Mode switcher matching floating panel tabs
+        tab_bar = tk.Frame(self.root, bg=self.card, padx=4, pady=4, highlightthickness=1, highlightbackground="#cbd5e1")
+        tab_bar.pack(fill="x", padx=12, pady=(0, 6))
         self.tab_buttons: dict[str, tk.Button] = {}
-        for key, label in [("auto", "AUTO"), ("mcq", "MCQ"), ("aptitude", "MATH"), ("code", "CODE"), ("qa", "QA")]:
+        for key, label in [("auto", "AUTO"), ("mcq", "MCQ"), ("aptitude", "MATH"), ("code", "CODE"), ("qa", "QA CONTROL")]:
             btn = tk.Button(
                 tab_bar, text=label, command=lambda k=key: self.select_tab(k),
                 bg=self.card, fg=self.muted, activebackground=self.pill, activeforeground=self.fg,
-                relief="flat", padx=6, pady=4, font=("Segoe UI", 8, "bold"), bd=0,
+                relief="flat", padx=5, pady=4, font=("Segoe UI", 8, "bold"), bd=0,
             )
-            btn.pack(side="left", expand=True, fill="x", padx=2)
+            btn.pack(side="left", expand=True, fill="x", padx=1)
             self.tab_buttons[key] = btn
 
         # Scan Controls Frame
-        self.scan_frame = tk.Frame(self.root, bg=self.bg, padx=12, pady=6)
+        self.scan_frame = tk.Frame(self.root, bg=self.bg, padx=12, pady=4)
         scan_btns = tk.Frame(self.scan_frame, bg=self.bg)
         scan_btns.pack(fill="x", pady=(0, 6))
         tk.Button(
-            scan_btns, text="⚡ Text", command=lambda: self.send_command("scan_text"),
-            bg=self.pill, fg=self.fg, activebackground=self.active_bg, activeforeground="#ffffff",
-            relief="flat", pady=5, font=("Segoe UI", 8, "bold"), bd=0,
-        ).pack(side="left", expand=True, fill="x", padx=(0, 3))
+            scan_btns, text="⚡ Scan (Text)", command=lambda: self.send_command("scan_text"),
+            bg="#111315", fg="#ffffff", activebackground="#262a30", activeforeground="#ffffff",
+            relief="flat", pady=6, font=("Segoe UI", 8, "bold"), bd=0,
+        ).pack(side="left", expand=True, fill="x", padx=(0, 4))
         tk.Button(
-            scan_btns, text="⌁ Vision", command=lambda: self.send_command("scan_vision"),
-            bg=self.card, fg=self.fg, activebackground=self.active_bg, activeforeground="#ffffff",
-            relief="flat", pady=5, font=("Segoe UI", 8, "bold"), bd=0,
-        ).pack(side="left", expand=True, fill="x", padx=3)
+            scan_btns, text="⌁ Scan (Vision)", command=lambda: self.send_command("scan_vision"),
+            bg="#ffffff", fg=self.fg, activebackground=self.card, activeforeground=self.fg,
+            relief="flat", pady=6, font=("Segoe UI", 8, "bold"), bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1",
+        ).pack(side="left", expand=True, fill="x", padx=(4, 0))
 
         prompt_frame = tk.Frame(self.scan_frame, bg=self.bg)
         prompt_frame.pack(fill="x")
         self.prompt_entry = tk.Entry(
-            prompt_frame, bg=self.card, fg=self.fg, insertbackground=self.fg,
+            prompt_frame, bg=self.bg, fg=self.fg, insertbackground=self.fg,
             relief="flat", font=("Segoe UI", 9), bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1",
         )
         self.prompt_entry.pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 6))
         self.prompt_entry.insert(0, "Solve cleanly")
@@ -201,15 +216,17 @@ class StealthOverlayApp:
         self.lang_open = False
         self.lang_btn = tk.Button(
             prompt_frame, text="Auto ▾", command=self.toggle_lang_bar,
-            bg=self.card, fg=self.fg, activebackground=self.pill, activeforeground="#ffffff",
+            bg=self.bg, fg=self.fg, activebackground=self.card, activeforeground=self.fg,
             relief="flat", padx=8, pady=4, font=("Segoe UI", 8, "bold"), bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1",
         )
         self.lang_btn.pack(side="left", padx=(0, 6))
 
         self.capture_btn = tk.Button(
-            prompt_frame, text="✂ Capture", command=self.capture_and_solve,
-            bg=self.active_bg, fg="#ffffff", activebackground=self.accent, activeforeground="#ffffff",
+            prompt_frame, text="✂ Snip", command=self.capture_and_solve,
+            bg=self.bg, fg=self.fg, activebackground=self.card, activeforeground=self.fg,
             relief="flat", padx=10, pady=4, font=("Segoe UI", 8, "bold"), bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1",
         )
         self.capture_btn.pack(side="right")
 
@@ -226,23 +243,26 @@ class StealthOverlayApp:
         self.qa_frame = tk.Frame(self.root, bg=self.bg, padx=12, pady=6)
         self.qa_state_var = tk.StringVar(value="State: IDLE | Completed: 0")
         tk.Label(
-            self.qa_frame, textvariable=self.qa_state_var, bg=self.card, fg="#5ee08f",
+            self.qa_frame, textvariable=self.qa_state_var, bg=self.card, fg=self.fg,
             anchor="w", padx=8, pady=6, font=("Segoe UI", 9, "bold"),
+            highlightthickness=1, highlightbackground="#cbd5e1",
         ).pack(fill="x", pady=(0, 6))
 
         qa_row1 = tk.Frame(self.qa_frame, bg=self.bg)
         qa_row1.pack(fill="x", pady=(0, 4))
         tk.Button(
             qa_row1, text="▶ Start Automation", command=lambda: self.send_command("qa_start"),
-            bg="#15803d", fg="#ffffff", relief="flat", pady=5, font=("Segoe UI", 8, "bold"),
+            bg="#111315", fg="#ffffff", relief="flat", pady=5, font=("Segoe UI", 8, "bold"), bd=0,
         ).pack(side="left", expand=True, fill="x", padx=(0, 3))
         tk.Button(
             qa_row1, text="Pause / Resume", command=lambda: self.send_command("qa_pause"),
-            bg=self.card, fg=self.fg, relief="flat", pady=5, font=("Segoe UI", 8, "bold"),
+            bg=self.bg, fg=self.fg, relief="flat", pady=5, font=("Segoe UI", 8, "bold"), bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1",
         ).pack(side="left", expand=True, fill="x", padx=3)
         tk.Button(
             qa_row1, text="■ Stop", command=lambda: self.send_command("qa_stop"),
-            bg="#991b1b", fg="#ffffff", relief="flat", pady=5, font=("Segoe UI", 8, "bold"),
+            bg=self.bg, fg=self.fg, relief="flat", pady=5, font=("Segoe UI", 8, "bold"), bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1",
         ).pack(side="left", expand=True, fill="x", padx=(3, 0))
 
         qa_row2 = tk.Frame(self.qa_frame, bg=self.bg)
@@ -321,7 +341,7 @@ class StealthOverlayApp:
             self.selected_mode = tab
         for key, btn in self.tab_buttons.items():
             active = key == tab
-            btn.configure(bg=self.active_bg if active else self.card, fg="#ffffff" if active else self.muted)
+            btn.configure(bg=self.bg if active else self.card, fg=self.fg if active else self.muted)
         self.scan_frame.pack_forget()
         self.qa_frame.pack_forget()
         if tab == "qa":
