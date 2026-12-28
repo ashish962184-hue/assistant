@@ -1,11 +1,39 @@
 """Compare supplied editor interfaces without executing generated code."""
+import io
 import re
+import tokenize
 from tree_sitter_language_pack import get_parser
 
 SUPPORTED = {'cpp', 'java', 'python', 'javascript'}
 CLASSES = {'class_specifier', 'struct_specifier', 'class_declaration', 'class_definition'}
 FUNCTIONS = {'function_definition', 'function_declaration', 'generator_function_declaration',
              'method_definition', 'method_declaration', 'constructor_declaration'}
+
+
+def _strip_python_comments(source: str) -> str:
+    """Remove Python # comments without disturbing # characters inside string literals."""
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        out = []
+        last_line, last_col = 1, 0
+        lines = source.splitlines(keepends=True)
+        for tok in tokens:
+            sline, scol = tok.start
+            eline, ecol = tok.end
+            if tok.type == tokenize.COMMENT:
+                # Preserve whitespace/text before the comment, drop the comment itself.
+                if sline > last_line:
+                    out.append(''.join(lines[last_line - 1:sline - 1])[last_col:])
+                    out.append(lines[sline - 1][:scol])
+                else:
+                    out.append(lines[sline - 1][last_col:scol])
+                last_line, last_col = eline, ecol
+        if last_line <= len(lines):
+            out.append(lines[last_line - 1][last_col:])
+            out.extend(lines[last_line:])
+        return ''.join(out)
+    except (tokenize.TokenError, IndentationError):
+        return re.sub(r'#[^\n]*', '', source)
 
 
 def function_header(node, data, language):
@@ -42,6 +70,8 @@ def function_header(node, data, language):
         for start, stop in sorted(ignored, reverse=True):
             header = header[:start-node.start_byte] + header[stop-node.start_byte:]
         header = header.decode('utf-8')
+    elif language == 'python':
+        header = _strip_python_comments(header.decode('utf-8'))
     else:
         header = re.sub(r'/\*.*?\*/|//[^\n]*', '', header.decode('utf-8'), flags=re.DOTALL)
     return re.sub(r'\s+', '', header)

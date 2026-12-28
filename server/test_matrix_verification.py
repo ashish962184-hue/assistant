@@ -283,3 +283,485 @@ class MatrixVerificationTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     with self.assertRaises(VisionUnconfirmedError):
                         await cross_check_text_answers([], primary, verify, question_text=text, require_agreement=True)
+
+    async def test_binary_matrix_operations_solve_locally_and_match_array_options(self):
+        text = (
+            'If A = [[2,0,-3],[1,4,5],[-1,2,6]], B = [[3,-2,1],[0,1,-4],[5,-1,2]]. Find A + B.\n'
+            'Question format: select one answer.\n'
+            'A. [[1,2,-4],[1,3,9],[-6,3,4]]\n'
+            'B. [[5,-2,-2],[1,5,1],[4,1,8]]'
+        )
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as groq:
+            result = await main.solve_questions(main.PageContent(
+                text=text, url='https://example.test', practice_type='mcq', verify_answer=True,
+            ))
+            self.assertTrue(result['answer_verified'])
+            self.assertEqual(json.loads(result['results'])[0]['answer'], 'Option B: [[5,-2,-2],[1,5,1],[4,1,8]]')
+            groq.assert_not_awaited()
+
+        primary = json.dumps([{'type': 'mcq', 'answer': r'Option B: \begin{bmatrix}5 & -2 & -2 \\ 1 & 5 & 1 \\ 4 & 1 & 8\end{bmatrix}'}])
+        verify = AsyncMock(return_value=self.response('B. [[5.0,-2,-2],[1,5,1],[4,1,8]]'))
+        checked = await cross_check_text_answers(
+            [{'role': 'system', 'content': 's'}, {'role': 'user', 'content': text}],
+            primary, verify, question_text=text,
+        )
+        self.assertEqual(json.loads(checked)[0]['answer'], 'Option B: [[5,-2,-2],[1,5,1],[4,1,8]]')
+
+    async def test_katex_fraction_and_exponent_options_bind_across_equivalent_notation(self):
+        text = (
+            'If det(A) = 5 and adj(A) = B, then the inverse of A is:\n'
+            'Question format: select one answer.\n'
+            'A. 5B\n'
+            'B. \\frac{1}{5} B\n'
+            'C. B^{-1}\n'
+            'D. AB'
+        )
+        primary = json.dumps([{'type': 'mcq', 'answer': 'Option B: 1/5 B'}])
+        checked = await cross_check_text_answers(
+            [{'role': 'system', 'content': 's'}, {'role': 'user', 'content': text}],
+            primary, AsyncMock(return_value=self.response('Option B: (1/5)B')), question_text=text,
+        )
+        self.assertEqual(json.loads(checked)[0]['answer'], 'Option B: \\frac{1}{5} B')
+
+        from vision_images import bind_displayed_choice
+        choices = {'A': '5B', 'B': r'\frac{1}{5} B', 'C': r'B^{-1}', 'D': 'AB'}
+        self.assertIsNone(bind_displayed_choice('Option A: 1/5 B', choices, matrix_math=False))
+        with self.assertRaises(VisionUnconfirmedError):
+            await cross_check_text_answers(
+                [{'role': 'system', 'content': 's'}, {'role': 'user', 'content': text}],
+                primary, AsyncMock(side_effect=[self.response('Option A: 1/5 B'), self.response('Option A: 1/5 B')]),
+                question_text=text, require_agreement=True,
+            )
+
+    async def test_3x3_determinant_solves_locally_without_a_provider(self):
+        text = (
+            'Find the determinant of the matrix A = [[2,1,0],[1,3,2],[0,1,1]]\n'
+            'Question format: select one answer.\n'
+            'A. 1\nB. 2\nC. 3\nD. 4'
+        )
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as groq, \
+             patch.object(main, 'try_ollama', new_callable=AsyncMock) as ollama:
+            result = await main.solve_questions(main.PageContent(
+                text=text, url='https://example.test', practice_type='mcq', verify_answer=True,
+            ))
+            self.assertTrue(result['answer_verified'])
+            self.assertEqual(json.loads(result['results'])[0]['answer'], 'Option A: 1')
+            groq.assert_not_awaited()
+            ollama.assert_not_awaited()
+
+    async def test_row_operation_arrows_and_subscripts_agree_across_notation(self):
+        text = (
+            'Given the matrix [[2,1,-1],[4,3,0]]. Which row operation eliminates the entry below the pivot in column 1?\n'
+            'Question format: select one answer.\n'
+            'A. R_2 \\rightarrow R_2 - R_1\n'
+            'B. R_2 \\rightarrow R_2 - 2R_1\n'
+            'C. R_1 \\rightarrow R_1 - 2R_2\n'
+            'D. R_2 \\rightarrow 2R_2 - R_1'
+        )
+        primary = json.dumps([{'type': 'mcq', 'answer': 'Option B: R_2 -> R_2 - 2R_1'}])
+        checked = await cross_check_text_answers(
+            [{'role': 'system', 'content': 's'}, {'role': 'user', 'content': text}],
+            primary, AsyncMock(return_value=self.response('Option B: R₂ → R₂ − 2R₁')), question_text=text,
+        )
+        self.assertEqual(json.loads(checked)[0]['answer'], 'Option B: R_2 \\rightarrow R_2 - 2R_1')
+
+    async def test_transpose_trace_linear_combination_and_3x3_inverse_solve_locally(self):
+        cases = (
+            (
+                'If A = [[1,2,3],[4,5,6]]. Find A^T.\nQuestion format: select one answer.\n'
+                'A. [[1,4],[2,5],[3,6]]\nB. [[1,2],[3,4],[5,6]]',
+                'Option A: [[1,4],[2,5],[3,6]]',
+            ),
+            (
+                'Find the trace of matrix A = [[4,1],[1,6]].\nQuestion format: select one answer.\nA. 12\nB. 10',
+                'Option B: 10',
+            ),
+            (
+                'If A = [[1,2],[3,4]], B = [[2,0],[1,1]]. Find 2A - B.\nQuestion format: select one answer.\n'
+                'A. [[0,4],[5,7]]\nB. [[0,4],[7,5]]',
+                'Option A: [[0,4],[5,7]]',
+            ),
+            (
+                'If A = [[1,0,0],[0,2,0],[0,0,4]]. Find A^{-1}.\nQuestion format: select one answer.\n'
+                'A. [[1,0,0],[0,0.5,0],[0,0,0.25]]\nB. [[1,0,0],[0,2,0],[0,0,4]]',
+                'Option A: [[1,0,0],[0,0.5,0],[0,0,0.25]]',
+            ),
+        )
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as groq, \
+             patch.object(main, 'try_ollama', new_callable=AsyncMock) as ollama:
+            for text, expected in cases:
+                with self.subTest(expected=expected):
+                    result = await main.solve_questions(main.PageContent(
+                        text=text, url='https://example.test', practice_type='mcq', verify_answer=True,
+                    ))
+                    self.assertTrue(result['answer_verified'])
+                    self.assertEqual(json.loads(result['results'])[0]['answer'], expected)
+            groq.assert_not_awaited()
+            ollama.assert_not_awaited()
+
+    async def test_open_ended_prose_allows_compatible_wording_but_rejects_number_mismatch(self):
+        primary = json.dumps([{'type': 'mcq', 'answer': 'HTTP uses TCP port 80 for stateless web communication.'}])
+        compatible = AsyncMock(return_value=self.response('Stateless web communication over TCP port 80 uses HTTP protocol.'))
+        checked = await cross_check_text_answers([], primary, compatible, question_text='Explain HTTP.')
+        self.assertEqual(checked, primary)
+
+        mismatch = AsyncMock(side_effect=[
+            self.response('HTTP uses TCP port 443 for stateless web communication.'),
+            self.response('HTTP uses TCP port 8080 for stateless web communication.'),
+        ])
+        with self.assertRaises(VisionUnconfirmedError):
+            await cross_check_text_answers([], primary, mismatch, question_text='Explain HTTP.')
+
+        polarity_mismatch = AsyncMock(side_effect=[
+            self.response('HTTP does not use TCP port 80 for stateless web communication.'),
+            self.response('HTTP never uses TCP port 80 for stateless web communication.'),
+        ])
+        with self.assertRaises(VisionUnconfirmedError):
+            await cross_check_text_answers([], primary, polarity_mismatch, question_text='Explain HTTP.')
+
+    async def test_bst_successor_and_predecessor_ordering_solve_locally(self):
+        text = (
+            'Rearrange the steps to find the successor of given target element in a BST.\n'
+            'Reorder ALL items. Return a permutation.\n'
+            '1. root = root -> right\n'
+            '2. successor = null\n'
+            '3. else\n'
+            '4. while (root)\n'
+            '5. root = root -> left\n'
+            '6. if (root -> data > target)\n'
+            '7. successor = root'
+        )
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as groq, \
+             patch.object(main, 'try_ollama', new_callable=AsyncMock) as ollama:
+            result = await main.solve_questions(main.PageContent(
+                text=text, url='https://example.test', practice_type='mcq', verify_answer=True,
+            ))
+            self.assertTrue(result['answer_verified'])
+            self.assertEqual(json.loads(result['results'])[0]['answer'], [2, 4, 6, 7, 5, 3, 1])
+            groq.assert_not_awaited()
+            ollama.assert_not_awaited()
+
+    async def test_ascii_bst_deletion_free_response_solves_locally(self):
+        pred_code = (
+            'Node* deletionBST(Node* root, int target) {\n'
+            '  if (!root) return nullptr;\n'
+            '  if (target < root->data) { root->left = deletionBST(root->left, target); return root; }\n'
+            '  if (target > root->data) { root->right = deletionBST(root->right, target); return root; }\n'
+            '  if (!root->left) return root->right;\n'
+            '  if (!root->right) return root->left;\n'
+            '  Node* succ = root->right;\n'
+            '  while (succ->left) succ = succ->left;\n'
+            '  root->data = succ->data;\n'
+            '  root->right = deletionBST(root->right, succ->data);\n'
+            '  return root;\n'
+            '}\n'
+        )
+        ascii_tree = (
+            '        20\n'
+            '       /  \\\n'
+            '     10    30\n'
+            '    /  \\  /  \\\n'
+            '   5  15 25  35\n'
+            '      / \\\n'
+            '    12  18\n'
+        )
+        text = (
+            'In the given pseudo-code, what will be the level order output if node 12 is deleted in the given input?\n'
+            + ascii_tree
+            + '\nComplete code snippets:\n' + pred_code
+            + '\nQuestion format: Free response. Return only the exact value.'
+        )
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as groq, \
+             patch.object(main, 'try_ollama', new_callable=AsyncMock) as ollama:
+            result = await main.solve_questions(main.PageContent(
+                text=text, url='https://example.test', practice_type='mcq', verify_answer=True,
+            ))
+            self.assertTrue(result['answer_verified'])
+            self.assertEqual(json.loads(result['results'])[0]['answer'], '20 10 30 5 15 25 35 18')
+            groq.assert_not_awaited()
+            ollama.assert_not_awaited()
+
+    async def test_and_phrasing_det_call_matrix_power_and_agreement_use_local_solver(self):
+        cases = (
+            (
+                'If A = [[1,2],[3,4]] and B = [[2,0],[1,1]], find 2A - B.\nA. [[0,4],[5,7]]\nB. [[0,4],[5,8]]',
+                'aptitude',
+                'Option A: [[0,4],[5,7]]',
+            ),
+            (
+                'Given A = [[2,1],[1,3]]. Find det(A).\nA. 5\nB. 7',
+                'mcq',
+                'Option A: 5',
+            ),
+            (
+                'If A = [[1,2],[0,1]]. Calculate A^2.\nA. [[1,4],[0,1]]\nB. [[1,2],[0,1]]',
+                'auto',
+                'Option A: [[1,4],[0,1]]',
+            ),
+        )
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as groq, \
+             patch.object(main, 'try_ollama', new_callable=AsyncMock) as ollama:
+            for text, practice_type, expected in cases:
+                with self.subTest(practice_type=practice_type, expected=expected):
+                    result = await main.solve_questions(main.PageContent(
+                        text=text, url='https://example.test', practice_type=practice_type,
+                        verify_answer=True, require_answer_agreement=True,
+                    ))
+                    self.assertTrue(result['answer_verified'])
+                    self.assertTrue(result['answer_agreement'])
+                    self.assertEqual(json.loads(result['results'])[0]['answer'], expected)
+            groq.assert_not_awaited()
+            ollama.assert_not_awaited()
+
+    async def test_bst_inorder_kth_smallest_solves_deterministically(self):
+        steps = (
+            'Check if the current node is null',
+            'Call inorder for the left subtree',
+            'Increment the count',
+            'Update ans if count equals k',
+            'Call inorder for the right subtree',
+        )
+        displayed = (steps[0], steps[2], steps[4], steps[3], steps[1])
+        text = ('Rearrange the steps in the inorder function to correctly find the Kth smallest element.\n'
+                'Reorder ALL items.\n' + '\n'.join(f'{index}. {step}' for index, step in enumerate(displayed, 1)))
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as groq, \
+             patch.object(main, 'try_ollama', new_callable=AsyncMock) as ollama:
+            result = await main.solve_questions(main.PageContent(
+                text=text, url='https://example.test', practice_type='mcq', verify_answer=True,
+            ))
+            self.assertTrue(result['answer_verified'])
+            self.assertEqual(json.loads(result['results'])[0]['answer'], [1, 5, 2, 4, 3])
+            groq.assert_not_awaited()
+            ollama.assert_not_awaited()
+
+    async def test_bst_deletion_follows_supplied_predecessor_or_successor_code(self):
+        prefix = (
+            'deletionBST(root, target) {\n'
+            '  if (!root) return null\n'
+            '  if (target < root->data) { root->left = deletionBST(root->left, target); return root }\n'
+            '  else if (target > root->data) { root->right = deletionBST(root->right, target); return root }\n'
+            '  if (!root->left) { temp = root->right; delete root; return temp }\n'
+            '  else if (!root->right) { temp = root->left; delete root; return temp }\n'
+        )
+        pred_code = prefix + (
+            '  // Two Children Case (predecessor)\n'
+            '  temp = root->left; while (temp->right) temp = temp->right\n'
+            '  root->data = temp->data\n'
+            '  root->left = deletionBST(root->left, temp->data)\n'
+            '  return root\n}'
+        )
+        succ_code = prefix + (
+            '  // Two Children Case (successor)\n'
+            '  temp = root->right; while (temp->left) temp = temp->left\n'
+            '  root->data = temp->data\n'
+            '  root->right = deletionBST(root->right, temp->data)\n'
+            '  return root\n}'
+        )
+        cases = (
+            (
+                'In the given pseudo-code, what will be the level order output if node 15 is deleted in the given input? '
+                'root = 10 5 15 3 7 13 17 null null null 11 14 null null\nComplete code snippets:\n' + pred_code +
+                '\nQuestion format: select one answer.\n'
+                'A. 10 5 13 3 7 14 17 11\nB. 10 5 17 3 7 13 11 14\nC. 10 5 13 3 7 17 11 14\nD. 10 5 14 3 7 13 17 11',
+                'Option D: 10 5 14 3 7 13 17 11',
+            ),
+            (
+                'In the given pseudo-code, what will be the level order output if node 15 is deleted in the given input? '
+                'root = 10 5 15 3 7 13 17 null null null 11 14 null null\nComplete code snippets:\n' + succ_code +
+                '\nQuestion format: select one answer.\n'
+                'A. 10 5 13 3 7 14 17 11\nB. 10 5 17 3 7 13 11 14\nC. 10 5 13 3 7 17 11 14\nD. 10 5 14 3 7 13 17 11',
+                'Option B: 10 5 17 3 7 13 11 14',
+            ),
+            (
+                'Given the pseudo-code, what will be the level order output if node 10 is deleted in the given input?\n'
+                'root = 20 10 30 5 15 25 35\nComplete code snippets:\n' + pred_code +
+                '\nQuestion format: select one answer.\n'
+                'A. 20 10 30 5 15 25\nB. 20 15 30 5 25 35\nC. 20 10 30 5 15 35\nD. 20 5 30 15 25 35',
+                'Option D: 20 5 30 15 25 35',
+            ),
+            (
+                'In the given pseudo-code, what will be the level order output if node 15 is deleted in the given input? '
+                'root = 10 5 15 3 7 13 17 null null null 11 14 null null\nComplete code snippets:\n' + pred_code +
+                '\nQuestion format: Free response. Return only the exact value.',
+                '10 5 14 3 7 13 17 11',
+            ),
+        )
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as groq, \
+             patch.object(main, 'try_ollama', new_callable=AsyncMock) as ollama:
+            for text, expected in cases:
+                with self.subTest(expected=expected):
+                    result = await main.solve_questions(main.PageContent(
+                        text=text, url='https://example.test', practice_type='mcq', verify_answer=True,
+                    ))
+                    self.assertTrue(result['answer_verified'])
+                    self.assertEqual(json.loads(result['results'])[0]['answer'], expected)
+            groq.assert_not_awaited()
+            ollama.assert_not_awaited()
+
+    async def test_open_ended_prose_allows_compatible_wording_but_rejects_number_mismatch(self):
+        primary = json.dumps([{'type': 'mcq', 'answer': 'HTTP uses TCP port 80 for stateless web communication.'}])
+        compatible = AsyncMock(return_value=self.response('Stateless web communication over TCP port 80 uses HTTP protocol.'))
+        checked = await cross_check_text_answers([], primary, compatible, question_text='Explain HTTP.')
+        self.assertEqual(checked, primary)
+
+        mismatch = AsyncMock(side_effect=[
+            self.response('HTTP uses TCP port 443 for stateless web communication.'),
+            self.response('HTTP uses TCP port 8080 for stateless web communication.'),
+        ])
+        with self.assertRaises(VisionUnconfirmedError):
+            await cross_check_text_answers([], primary, mismatch, question_text='Explain HTTP.')
+
+        polarity_mismatch = AsyncMock(side_effect=[
+            self.response('HTTP does not use TCP port 80 for stateless web communication.'),
+            self.response('HTTP never uses TCP port 80 for stateless web communication.'),
+        ])
+        with self.assertRaises(VisionUnconfirmedError):
+            await cross_check_text_answers([], primary, polarity_mismatch, question_text='Explain HTTP.')
+
+    async def test_bst_successor_and_predecessor_ordering_solve_locally(self):
+        text = (
+            'Rearrange the steps to find the successor of given target element in a BST.\n'
+            'Reorder ALL items. Return a permutation.\n'
+            '1. root = root -> right\n'
+            '2. successor = null\n'
+            '3. else\n'
+            '4. while (root)\n'
+            '5. root = root -> left\n'
+            '6. if (root -> data > target)\n'
+            '7. successor = root'
+        )
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as groq, \
+             patch.object(main, 'try_ollama', new_callable=AsyncMock) as ollama:
+            result = await main.solve_questions(main.PageContent(
+                text=text, url='https://example.test', practice_type='mcq', verify_answer=True,
+            ))
+            self.assertTrue(result['answer_verified'])
+            self.assertEqual(json.loads(result['results'])[0]['answer'], [2, 4, 6, 7, 5, 3, 1])
+            groq.assert_not_awaited()
+            ollama.assert_not_awaited()
+
+    async def test_ascii_bst_deletion_free_response_solves_locally(self):
+        pred_code = (
+            'Node* deletionBST(Node* root, int target) {\n'
+            '  if (!root) return nullptr;\n'
+            '  if (target < root->data) { root->left = deletionBST(root->left, target); return root; }\n'
+            '  if (target > root->data) { root->right = deletionBST(root->right, target); return root; }\n'
+            '  if (!root->left) return root->right;\n'
+            '  if (!root->right) return root->left;\n'
+            '  Node* succ = root->right;\n'
+            '  while (succ->left) succ = succ->left;\n'
+            '  root->data = succ->data;\n'
+            '  root->right = deletionBST(root->right, succ->data);\n'
+            '  return root;\n'
+            '}\n'
+        )
+        ascii_tree = (
+            '        20\n'
+            '       /  \\\n'
+            '     10    30\n'
+            '    /  \\  /  \\\n'
+            '   5  15 25  35\n'
+            '      / \\\n'
+            '    12  18\n'
+        )
+        text = (
+            'In the given pseudo-code, what will be the level order output if node 12 is deleted in the given input?\n'
+            + ascii_tree
+            + '\nComplete code snippets:\n' + pred_code
+            + '\nQuestion format: Free response. Return only the exact value.'
+        )
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as groq, \
+             patch.object(main, 'try_ollama', new_callable=AsyncMock) as ollama:
+            result = await main.solve_questions(main.PageContent(
+                text=text, url='https://example.test', practice_type='mcq', verify_answer=True,
+            ))
+            self.assertTrue(result['answer_verified'])
+            self.assertEqual(json.loads(result['results'])[0]['answer'], '20 10 30 5 15 25 35 18')
+            groq.assert_not_awaited()
+            ollama.assert_not_awaited()
+
+    async def test_bst_deletion_and_bst_operations_solve_deterministically(self):
+        pred_code = (
+            'deletionBST(root, target) {\n'
+            '  if (!root) return null;\n'
+            '  if (target < root->data) root->left = deletionBST(root->left, target);\n'
+            '  else if (target > root->data) root->right = deletionBST(root->right, target);\n'
+            '  else {\n'
+            '    if (!root->left) return root->right;\n'
+            '    if (!root->right) return root->left;\n'
+            '    temp = root->left; while (temp->right) temp = temp->right;\n'
+            '    root->data = temp->data; root->left = deletionBST(root->left, temp->data);\n'
+            '  }\n  return root;\n}'
+        )
+        tabbed_tree = (
+            '\t\t20\n'
+            '\t   /  \\\n'
+            '\t 10    30\n'
+            '\t/  \\  /  \\\n'
+            '   5  15 25  35\n'
+            '\t  / \\\n'
+            '\t12  18\n'
+        )
+        cases = (
+            (
+                'Given the pseudo-code, what will be the level order output after deleting node 12?\n'
+                + tabbed_tree + '\nComplete code snippets:\n' + pred_code +
+                '\nQuestion format: Free response. Return only the exact value.',
+                '20 10 30 5 15 25 35 18',
+            ),
+            (
+                'Consider a BST with node values 15 10 20 8 12 17 25 6 null 11 null 16 null null 27 . '
+                'What will be the inorder traversal of this tree after inserting the value 13 ?\n'
+                'Question format: select one answer.\n'
+                'A. 6, 8, 11, 10, 12, 13, 15, 16, 17, 20, 25, 27\n'
+                'B. 6, 8, 10, 11, 12, 13, 16, 15, 17, 20, 25, 27\n'
+                'C. 6, 8, 10, 11, 12, 13, 15, 16, 17, 20, 25, 27\n'
+                'D. 6, 8, 10, 11, 13, 12, 15, 16, 17, 20, 25, 27',
+                'Option C: 6, 8, 10, 11, 12, 13, 15, 16, 17, 20, 25, 27',
+            ),
+            (
+                'After inserting the value 12 into the following BST, what will be the right child of the node with value 10?\n'
+                'Complete code snippets:\n10 5 15 3 7 null 18\n'
+                'Question format: select one answer.\nA. 3\nB. 12\nC. 15\nD. 7',
+                'Option C: 15',
+            ),
+            (
+                'After inserting the value 21 into the BST 30 20 40 10 25, what will be the level order traversal of the tree?\n'
+                'Question format: Free response. Return only the exact value.',
+                '30 20 40 10 25 21',
+            ),
+            (
+                'Construct a BST by inserting the elements 10, 5, 15, 3, 7 in order. What is the 2nd smallest element?\n'
+                'Question format: select one answer.\nA. 3\nB. 5\nC. 7\nD. 10',
+                'Option B: 5',
+            ),
+        )
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as groq, \
+             patch.object(main, 'try_ollama', new_callable=AsyncMock) as ollama:
+            for text, expected in cases:
+                with self.subTest(expected=expected):
+                    result = await main.solve_questions(main.PageContent(
+                        text=text, url='https://example.test', practice_type='mcq', verify_answer=True,
+                    ))
+                    self.assertTrue(result['answer_verified'])
+                    self.assertEqual(json.loads(result['results'])[0]['answer'], expected)
+            groq.assert_not_awaited()
+            ollama.assert_not_awaited()
+
+    async def test_primary_model_breaks_tie_against_weaker_verifier_and_rejects_mismatched_letter(self):
+        question = 'Which node is root?\nQuestion format: select one answer.\nA. 10\nB. 12\nC. 15'
+        primary = json.dumps([{'type': 'mcq', 'answer': 'Option C: 15', 'reasoning': 'Right child is 15.'}])
+        weak_wrong = self.response('Option B: 12')
+        wrapped_prose = 'Thinking step by step:\n{"readable":true,"answers":[{"id":1,"answer":"Option C: 15"}]}'
+        provider = AsyncMock(side_effect=[primary, f'Reasoning...\n{weak_wrong}', wrapped_prose])
+        request = main.PageContent(
+            text=question, url='http://localhost/test', practice_type='mcq', verify_answer=True,
+        )
+        with patch.object(main, 'try_groq', provider), patch.object(main, 'TEXT_MODELS', ['primary-120b', 'weak-27b']):
+            result = await main.solve_questions(request)
+        self.assertEqual([call.kwargs['model'] for call in provider.await_args_list], ['primary-120b', 'weak-27b', 'primary-120b'])
+        self.assertEqual(json.loads(result['results'])[0]['answer'], 'Option C: 15')
+
+        mismatched = json.dumps([{'type': 'mcq', 'answer': 'Option A: 15'}])
+        with self.assertRaises(VisionUnconfirmedError):
+            await cross_check_text_answers([], mismatched, AsyncMock(return_value='{}'), question_text=question)

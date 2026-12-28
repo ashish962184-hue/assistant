@@ -5,7 +5,7 @@ const fs=require('node:fs');
 for(const scenario of ['idle','busy','incomplete build','no workspace marker']) {
     test(`workspace updater handles ${scenario} without refreshing a page`,async()=>{
         let reloads=0,prepared=0,refreshes=0;
-        const context=vm.createContext({importScripts(){},rememberDetachedPanelForUpdate:async()=>{},AbortSignal:{timeout:()=>({})},
+        const context=vm.createContext({importScripts(){}, siteGranted: async()=>true, authorizeBrowserMessage:async()=>({allowed:true}),rememberDetachedPanelForUpdate:async()=>{},AbortSignal:{timeout:()=>({})},
             fetch:async url=>{
                 assert.match(url,/^chrome-extension:\/\/id\//);
                 const marker = url.includes('workspace-release.json');

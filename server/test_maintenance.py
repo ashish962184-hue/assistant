@@ -83,7 +83,7 @@ class VisionBatchTests(unittest.IsolatedAsyncioTestCase):
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         inputs = inputs or [image(i) for i in range(count)]
         with patch.object(main,'get_groq_client',return_value=client), patch.object(main,'_groq_clients',[client]), \
-             patch.object(main,'VISION_MODELS',['qwen/qwen3.8-27b']):
+             patch.object(main,'_gemini_keys',[]), patch.object(main,'VISION_MODELS',['qwen/qwen3.8-27b']):
             result = await main.solve_vision(main.VisionContent(image=inputs[0],images=inputs[1:],
                 text='ORIGINAL QUESTION AND OPTIONS: A. 11 B. 12 C. 13 D. 14',url='https://example.test',practice_type='mcq'))
         return result,calls
@@ -197,11 +197,42 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mixed_empty_and_network_failures_do_not_trigger_a_paid_vision_fallback(self):
         with patch.object(main,'TEXT_MODELS',['one','two']),patch.object(main,'_groq_disabled_until',0), \
+             patch.object(main,'_gemini_keys',[]), \
              patch.object(main,'try_groq',AsyncMock(side_effect=['[]',RuntimeError('Network failure')])), \
              patch.object(main,'try_ollama',AsyncMock(return_value='[]')):
             with self.assertRaises(HTTPException) as error:
                 await main.solve_questions(main.PageContent(text='What is 6 + 7?',url='https://example.test',practice_type='mcq'))
         self.assertEqual(error.exception.status_code,502)
+
+    async def test_groq_access_denial_falls_back_to_gemini_for_text_and_vision(self):
+        mcq = json.dumps([{'type':'mcq','question':'Heap O(1)?','reasoning':'Root is at index 0.','answer':'Option C: Accessing the root element.'}])
+        check = json.dumps({'readable':True,'answers':[{'id':1,'answer':'Option C: Accessing the root element.'}]})
+        gemini = AsyncMock(side_effect=[mcq, check, mcq, check])
+        groq_403 = AsyncMock(side_effect=RuntimeError('403 Access denied'))
+        ollama = AsyncMock(side_effect=AssertionError('Ollama must not run when Gemini succeeds'))
+        with patch.object(main,'TEXT_MODELS',['primary']), patch.object(main,'_groq_disabled_until',0), \
+             patch.object(main,'_gemini_keys',['AIzaSyntheticTestKey123456']), \
+             patch.object(main,'GEMINI_MODELS',['gemini-3-flash-preview']), \
+             patch.object(main,'try_groq',groq_403), patch.object(main,'try_gemini',gemini), \
+             patch.object(main,'try_ollama',ollama):
+            result = await main.solve_questions(main.PageContent(
+                text='Heap O(1)?\nA. Build\nB. Insert\nC. Accessing the root element.\nD. Remove',
+                url='https://learning.ccbp.in/mcq', practice_type='mcq', verify_answer=True))
+        self.assertTrue(result['answer_verified'])
+        self.assertEqual(result['provider'], 'gemini (gemini-3-flash-preview) [cross-checked]')
+        client_403 = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+            create=Mock(side_effect=RuntimeError('403 Access denied')))))
+        with patch.object(main,'_groq_clients',[client_403]), patch.object(main,'_groq_disabled_until',0), \
+             patch.object(main,'VISION_MODELS',['qwen/qwen3.8-27b']), \
+             patch.object(main,'_gemini_keys',['AIzaSyntheticTestKey123456']), \
+             patch.object(main,'GEMINI_MODELS',['gemini-3-flash-preview']), \
+             patch.object(main,'compress_image_base64',return_value='img'), \
+             patch.object(main,'try_gemini',gemini):
+            vresult = await main.solve_vision(main.VisionContent(
+                image='img', text='Heap O(1)?\nA. Build\nB. Insert\nC. Accessing the root element.\nD. Remove',
+                url='https://learning.ccbp.in/mcq', practice_type='mcq'))
+        self.assertTrue(vresult['answer_verified'])
+        self.assertEqual(vresult['provider'], 'gemini-vision (gemini-3-flash-preview) [cross-checked]')
 
 
 class LocalApiTests(unittest.TestCase):
@@ -344,10 +375,12 @@ class LocalApiTests(unittest.TestCase):
 
     def test_provider_errors_redact_configured_keys_in_http_responses(self):
         secret='synthetic-private-value'
-        with patch.object(main,'_groq_keys',[secret]),patch.object(main,'try_groq',AsyncMock(side_effect=RuntimeError(secret))), \
+        with patch.object(main,'_groq_keys',[secret]),patch.object(main,'_gemini_keys',[]), \
+             patch.object(main,'try_groq',AsyncMock(side_effect=RuntimeError(secret))), \
              patch.object(main,'try_ollama',AsyncMock(side_effect=RuntimeError(secret))):
             response=self.client.post('/solve',json={'text':'What is 6 + 7?','url':'https://example.test','practice_type':'mcq'})
         self.assertEqual(response.status_code,502)
         self.assertNotIn(secret,response.text)
         self.assertIn('[redacted]',response.text)
         self.assertNotIn('gsk_synthetic',redact('Authorization: Bearer gsk_synthetic'))
+        self.assertNotIn('AIzaSyntheticSecret',redact('x-goog-api-key: AIzaSyntheticSecret'))

@@ -169,6 +169,8 @@ class ProviderPipelineTests(unittest.IsolatedAsyncioTestCase):
         reviewer = AsyncMock(return_value='{"verdict":"pass","issues":[],"corrected_code":""}')
 
         with patch.object(main, "try_groq", groq), patch.object(
+            main, "_gemini_keys", []
+        ), patch.object(
             main, "try_ollama", ollama
         ), patch.object(main, "try_independent_code_review", reviewer):
             response = await main.solve_questions(main.PageContent(

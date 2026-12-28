@@ -1,6 +1,6 @@
 {
   "name": "browser-assistant",
-  "version": "2.9.29",
+  "version": "2.9.41",
   "description": "Chrome extension and local Python backend for exploring webpage questions and coding exercises",
   "license": "MIT",
   "repository": {
@@ -29,6 +29,9 @@
     "extension/popup.html",
     "extension/popup.js",
     "extension/styles.css",
+    "extension/workspace.html",
+    "extension/workspace.css",
+    "extension/workspace.js",
     "server/.env.example",
     "server/code_contract.py",
     "server/journal.py",

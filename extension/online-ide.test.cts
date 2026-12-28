@@ -18,7 +18,7 @@ test('IDE lookup focuses only the matching workspace for the requesting question
                 {id:2,url:`https://example.test/ide/WRONG?q_id=${id}`},
                 {id:3,url:`${origin}/ide/WORKSPACE?q_id=${id}`}];
         },update:async (tabId,options)=>updates.push([tabId,options.active])}};
-    const ctx = vm.createContext({chrome,URL,importScripts(){}});
+    const ctx = vm.createContext({chrome,URL,importScripts(){},siteGranted:async()=>true,authorizeBrowserMessage:async()=>({allowed:true})});
     vm.runInContext(fs.readFileSync(`${__dirname}/background.js`,'utf8'),ctx);
     const ask = sender => new Promise(resolve=>listener({action:'focusOnlineIde'},sender,resolve));
     const sender = {id:'assistant',url,tab:{id:9,windowId:5,url}};
@@ -59,12 +59,12 @@ for (const existing of [true,false]) test(`IDE Start ${existing ? 'reuses the ex
     assert.equal(displayed[0][0].title,'app.js');
 });
 
-function ideFixture({existingCode='',idle=true,allowPaste=true,saved=true,editorFolder='coding-practice-5a',firstVisibleLine='1'}={}) {
+function ideFixture({existingCode='',idle=true,allowPaste=true,allowSelectAll=true,virtualBottomNbsp=false,saved=true,editorFolder='coding-practice-5a',firstVisibleLine='1',hasAppJs=true,otherJs=false,otherFileName='server.js',promptPath='~/nodejs/coding-practices/coding-practice-5a'}={}) {
     const workspace = 'EXAMPLE5A1';
     const token = '83e3d6bd-27c2-4a73-b74c-29c4b53f1ae4';
     const marker = `BA_RESULT_${token}`;
     const report = `${origin}/ide-coding-submission/${id}/bcc0709e-fea6-421e-a46b-fcb119910fe2`;
-    const prompt = `nxtwave@${workspace}:~/nodejs/coding-practices/coding-practice-5a$`;
+    const prompt = `nxtwave@${workspace}:${promptPath}$`;
     const output = {children:[{textContent:idle ? prompt : 'Running Tests ...'}]};
     let command, enter=0, editorCode=existingCode, now=0;
     const events=[];
@@ -77,29 +77,51 @@ function ideFixture({existingCode='',idle=true,allowPaste=true,saved=true,editor
             } else if(event.key==='Enter') {
                 enter++;
                 events.push('terminal enter');
-                output.children=(saved
-                    ? ['All test cases passed',`Open Submission URL : ${report}`,`${marker}:0`,prompt]
-                    : [`BA_APP_JS_NOT_SAVED_${token}`,`${marker}:1`,prompt]).map(textContent=>({textContent}));
+                if (typeof command === 'string' && command.startsWith(': > ')) {
+                    editorCode='';
+                    output.children=[{textContent:prompt}];
+                } else {
+                    output.children=(saved
+                        ? ['All test cases passed',`Open Submission URL : ${report}`,`${marker}:0`,prompt]
+                        : [`BA_APP_JS_NOT_SAVED_${token}`,`${marker}:1`,prompt]).map(textContent=>({textContent}));
+                }
             }
         }};
-    let opened=false;
-    const file = {getClientRects:()=>[{}],click(){opened=true;events.push('open app.js');}};
+    let opened='';
+    const file = {getClientRects:()=>[{}],getAttribute:attr=>attr==='title'?'app.js':'',click(){opened='app.js';events.push('open app.js');}};
+    const otherFile = {getClientRects:()=>[{}],getAttribute:attr=>attr==='title'?otherFileName:'',click(){opened=otherFileName;events.push(`open ${otherFileName}`);}};
     const editorInput = {
         focus(){document.activeElement=editorInput;},
         dispatchEvent(event){
+            if(event.type==='keyup') return;
+            if(event.type==='keydown' && (event.ctrlKey || event.metaKey) && String(event.key || '').toLowerCase()==='a') {
+                if (allowSelectAll) {
+                    events.push('editor select-all');
+                    editorCode='';
+                }
+                return;
+            }
+            if(event.type==='keydown' && event.key==='Backspace') {
+                events.push('editor backspace');
+                return;
+            }
             assert.equal(event.type,'paste');
             assert.equal(event.composed,true,'editor paste reaches the IDE clipboard guard across shadow DOM');
             events.push('editor paste');
-            if (allowPaste) editorCode=event.clipboardData.value;
+            if (allowPaste) editorCode += event.clipboardData.value;
         },
     };
-    const rendered = {get textContent(){return editorCode;},querySelector:()=>({}),querySelectorAll:()=>[{}]};
-    const editor = {getClientRects:()=>[{}],getAttribute:()=> `file:///home/work/code/${editorFolder}/app.js`,
+    const rendered = {get textContent(){
+        if (!virtualBottomNbsp || !editorCode) return editorCode;
+        return editorCode.split('\n').slice(-4).join('\n').replace(/ /g, '\u00a0');
+    },querySelector:()=>({}),querySelectorAll:()=>[{}]};
+    const editor = {getClientRects:()=>[{}],getAttribute:()=> `file:///home/work/code/${editorFolder}/${opened || 'app.js'}`,
         querySelector:selector=>selector==='textarea.inputarea' ? editorInput : rendered,
         querySelectorAll:()=>[{textContent:firstVisibleLine}]};
     const document = {visibilityState:'visible',querySelectorAll(selector){
         if(selector.startsWith('.xterm')) return [input];
-        if(selector.startsWith('div[title="app.js"')) return [file];
+        if(selector.includes('title="app.js"')) return hasAppJs ? [file] : [];
+        if(selector.startsWith('div[title$=".js"]')) return otherJs ? [otherFile] : (hasAppJs ? [file] : []);
         if(selector.startsWith('.monaco-editor')) return opened ? [editor] : [];
         return [];
     }};
@@ -109,8 +131,9 @@ function ideFixture({existingCode='',idle=true,allowPaste=true,saved=true,editor
         ClipboardEvent:class{constructor(type,options){Object.assign(this,{type},options);}},
         KeyboardEvent:class{constructor(type,options){Object.assign(this,{type},options);}}});
     vm.runInContext(fs.readFileSync(`${__dirname}/editor-bridge.js`,'utf8'),ctx);
-    return {run:(action,code)=>ctx.browserAssistantOnlineIde(action,workspace,id,token,code),report,output,events,
-        command:()=>command,entered:()=>enter,editorCode:()=>editorCode};
+    return {run:(action,code)=>ctx.browserAssistantOnlineIde(action,workspace,id,token,code),
+        runWithReplace:(action,code)=>ctx.browserAssistantOnlineIde(action,workspace,id,token,code,true),
+        report,output,events,command:()=>command,entered:()=>enter,editorCode:()=>editorCode};
 }
 
 test('IDE automation pastes source into app.js and only sends a saved-file check and grading command to the terminal', async () => {
@@ -181,4 +204,235 @@ test('a reviewed IDE solution is submitted once and only confirmed grading count
     assert.deepEqual(actions,['focusOnlineIde','runOnlineIde','onlineIdeStatus']);
     assert.equal(automation.state,'COMPLETED');
     assert.equal(automation.completed,1);
+});
+
+test('IDE automation supports server.js/index.js/main.js and fails cleanly when only non-entry .js files exist', async () => {
+    const ide = ideFixture({
+        promptPath:'~/mongodb/user-management/coding-practice-5a',
+        existingCode:''
+    });
+    const okResult = await ide.run('runOnlineIde','module.exports = 1');
+    assert.equal(okResult.ok,true);
+    assert.equal(okResult.started,true);
+
+    const serverIde = ideFixture({
+        promptPath:'~/mongodb/user-management',
+        editorFolder:'user-management',
+        hasAppJs:false,
+        otherJs:true,
+        otherFileName:'server.js',
+    });
+    const serverResult = await serverIde.run('runOnlineIde','module.exports = 1');
+    assert.equal(serverResult.ok,true);
+    assert.equal(serverResult.started,true);
+    assert.match(serverIde.command(),/node --check server\.js && ccbp submit EXAMPLE5A1/);
+
+    const unknownIde = ideFixture({
+        promptPath:'~/mongodb/user-management',
+        editorFolder:'user-management',
+        hasAppJs:false,
+        otherJs:true,
+        otherFileName:'helpers.js',
+    });
+    const unknownResult = await unknownIde.run('runOnlineIde','module.exports = 1');
+    assert.equal(unknownResult.ok,false);
+    assert.equal(unknownResult.retry,undefined);
+    assert.match(unknownResult.error,/This workspace uses another entry file instead of app\.js/);
+});
+
+test('runOnlineIde activates an inactive matching IDE tab and retries instead of aborting automation', async () => {
+    const updates = [];
+    const executed = [];
+    let ideActive = false;
+    let listener;
+    const chrome = {
+        runtime: {id: 'assistant', onInstalled: {addListener(){}}, onMessage: {addListener(fn){listener = fn;}}},
+        alarms: {create(){}, onAlarm: {addListener(){}}},
+        tabs: {
+            query: async () => [
+                {id: 3, active: ideActive, url: `${origin}/ide/EXAMPLE5A1?q_id=${id}`}
+            ],
+            update: async (tabId, options) => {
+                updates.push([tabId, options.active]);
+                if (options.active) ideActive = true;
+            },
+        },
+        scripting: {
+            executeScript: async call => {
+                executed.push(call.args);
+                return [{result: {ok: true, started: true}}];
+            },
+        },
+    };
+    const ctx = vm.createContext({chrome, URL, TextEncoder, browserAssistantOnlineIde(){}, importScripts(){},siteGranted:async()=>true,authorizeBrowserMessage:async()=>({allowed:true})});
+    vm.runInContext(fs.readFileSync(`${__dirname}/background.js`, 'utf8'), ctx);
+    const sender = {id: 'assistant', url: `${origin}/coding-practice/practice/node-mongoose/${id}`, tab: {id: 9, windowId: 5, url: `${origin}/coding-practice/practice/node-mongoose/${id}`}};
+    const send = msg => new Promise(resolve => listener(msg, sender, resolve));
+
+    const first = await send({action: 'runOnlineIde', workspace: 'EXAMPLE5A1', token: '83e3d6bd-27c2-4a73-b74c-29c4b53f1ae4', code: 'module.exports = 1'});
+    assert.equal(first.ok, false);
+    assert.equal(first.retry, true);
+    assert.deepEqual(updates, [[3, true]]);
+    assert.equal(executed.length, 0);
+
+    const second = await send({action: 'runOnlineIde', workspace: 'EXAMPLE5A1', token: '83e3d6bd-27c2-4a73-b74c-29c4b53f1ae4', code: 'module.exports = 1'});
+    assert.equal(second.ok, true);
+    assert.equal(second.started, true);
+    assert.equal(executed.length, 1);
+
+    const tooLarge = await send({action: 'runOnlineIde', workspace: 'EXAMPLE5A1', token: '83e3d6bd-27c2-4a73-b74c-29c4b53f1ae4', code: 'x'.repeat(12001)});
+    assert.equal(tooLarge.ok, false);
+    assert.equal(tooLarge.retry, undefined);
+
+    const ide = ideFixture();
+    const hiddenDocResult = await (async () => {
+        const hiddenCtx = vm.createContext({
+            window: {},
+            document: {visibilityState: 'hidden', querySelectorAll: () => [{getClientRects: () => [{}], closest: () => null}]},
+            location: {origin: 'https://ide.ccbp.in', pathname: '/playground/EXAMPLE5A1'},
+        });
+        vm.runInContext(fs.readFileSync(`${__dirname}/editor-bridge.js`, 'utf8'), hiddenCtx);
+        return hiddenCtx.browserAssistantOnlineIde('runOnlineIde', 'EXAMPLE5A1', id, '83e3d6bd-27c2-4a73-b74c-29c4b53f1ae4', 'module.exports = 1');
+    })();
+    assert.equal(hiddenDocResult.ok, false);
+    assert.equal(hiddenDocResult.retry, true);
+    assert.equal(ide.entered(), 0);
+});
+
+test('transient Chrome tab-drag errors retry activation instead of aborting Online IDE automation', async () => {
+    let listener: any;
+    let ideActive = false;
+    let updateCalls = 0;
+    const chrome = {
+        runtime: {id: 'assistant', onInstalled: {addListener(){}}, onMessage: {addListener(fn: any){listener = fn;}}},
+        alarms: {create(){}, onAlarm: {addListener(){}}},
+        tabs: {
+            query: async () => [
+                {id: 3, active: ideActive, url: `${origin}/ide/EXAMPLE5A1?q_id=${id}`},
+                {id: 4, active: false, url: `${origin}/ide/EXAMPLE5A1?q_id=${id}`},
+            ],
+            update: async () => {
+                updateCalls++;
+                if (updateCalls === 1) throw new Error('Tabs cannot be edited right now (user may be dragging a tab).');
+                ideActive = true;
+            },
+        },
+        scripting: {
+            executeScript: async () => [{result: {ok: true, started: true}}],
+        },
+    };
+    const ctx = vm.createContext({chrome, URL, TextEncoder, browserAssistantOnlineIde(){}, importScripts(){},siteGranted:async()=>true,authorizeBrowserMessage:async()=>({allowed:true})});
+    vm.runInContext(fs.readFileSync(`${__dirname}/background.js`, 'utf8'), ctx);
+    const sender = {id: 'assistant', url: `${origin}/question/${id}`, tab: {id: 9, windowId: 5, url: `${origin}/question/${id}`}};
+    const send = (msg: any) => new Promise<any>(resolve => listener(msg, sender, resolve));
+
+    const focus = await send({action: 'focusOnlineIde'});
+    assert.equal(focus.ok, true);
+    assert.equal(focus.found, true);
+
+    const retry = await send({action: 'runOnlineIde', workspace: 'EXAMPLE5A1', token: '83e3d6bd-27c2-4a73-b74c-29c4b53f1ae4', code: 'module.exports = 1'});
+    assert.equal(retry.ok, false);
+    assert.equal(retry.retry, true);
+
+    const started = await send({action: 'runOnlineIde', workspace: 'EXAMPLE5A1', token: '83e3d6bd-27c2-4a73-b74c-29c4b53f1ae4', code: 'module.exports = 1'});
+    assert.equal(started.ok, true);
+    assert.equal(started.started, true);
+});
+
+test('IDE automation replaces non-empty starter code when replace=true and repairs failed test runs', async () => {
+    const prefilledIde = ideFixture({
+        hasAppJs: false,
+        otherJs: true,
+        otherFileName: 'server.js',
+        existingCode: '// starter template',
+        editorFolder: 'coding-practice-5a',
+    });
+    const replaced = await (prefilledIde as any).runWithReplace('runOnlineIde', 'const ok = 1;\nmodule.exports = ok;');
+    assert.equal(replaced.ok, true);
+    assert.equal(replaced.started, true);
+    assert.equal(prefilledIde.events.includes('editor select-all'), true);
+    assert.equal(prefilledIde.editorCode(), 'const ok = 1;\nmodule.exports = ok;');
+
+    const failOutput = ['Test Case 1 Failed: Expected 201 got 400', 'BA_RESULT_83e3d6bd-27c2-4a73-b74c-29c4b53f1ae4:1', 'nxtwave@EXAMPLE5A1:~/nodejs/coding-practices/coding-practice-5a$'];
+    prefilledIde.output.children = failOutput.map(textContent => ({textContent}));
+    const failedStatus = await prefilledIde.run('onlineIdeStatus');
+    assert.equal(failedStatus.done, true);
+    assert.equal(failedStatus.passed, false);
+    assert.match(failedStatus.feedback, /Test Case 1 Failed/);
+
+    // Scrolled Monaco virtual viewport with non-breaking spaces still confirms multi-screen replacement
+    const scrolledIde = ideFixture({
+        hasAppJs: false,
+        otherJs: true,
+        otherFileName: 'server.js',
+        existingCode: '// old code line 1\n// old code line 2',
+        allowSelectAll: false,
+        virtualBottomNbsp: true,
+        editorFolder: 'user-management',
+        promptPath: '~/mongodb/user-management',
+    });
+    const longSource = Array.from({length: 25}, (_, i) => `const line${i + 1} = ${i + 1};`).join('\n') + '\nconst PORT = 3000;\nmodule.exports = app;';
+    const scrolledResult = await (scrolledIde as any).runWithReplace('runOnlineIde', longSource);
+    assert.equal(scrolledResult.ok, true);
+    assert.equal(scrolledResult.started, true);
+    assert.equal(scrolledIde.editorCode(), longSource);
+    assert.match(scrolledIde.command(), /node --check server\.js && ccbp submit EXAMPLE5A1/);
+    assert.ok(!scrolledIde.command().includes('line1'), 'Solution source must never be placed in grading command');
+});
+
+test('runOnlineIdeAutomation repairs failing IDE test cases using terminal feedback and advances afterward', async () => {
+    const automation: any = {runId: 0, completed: 0};
+    const requests: any[] = [];
+    const actions: any[] = [];
+    const batchCalls: any[] = [];
+    const nextBtn = {getClientRects: () => [{}]};
+    const ctx = vm.createContext({
+        location: {href: url, origin: 'https://learning.ccbp.in'},
+        document: {},
+        automation,
+        crypto: webcrypto,
+        codingQuestionPath: () => '/question/path',
+        startCodingBatch: async (cfg: any) => batchCalls.push(cfg),
+        getAutomationContext: () => ({}),
+        automationPolicy: {canExecute: () => true},
+        window: {
+            BrowserAssistantCoding: {getNext: () => nextBtn},
+            BrowserAssistantCodingBatch: {},
+        },
+        setTimeout: (fn: any) => fn(),
+        updateAutomationUI(){},
+        waitWhilePaused: async () => true,
+        safeSendMessage: async (message: any) => {
+            actions.push(message.action);
+            if (message.action === 'focusOnlineIde') return {ok: true, found: true};
+            if (message.action === 'runOnlineIde') return {ok: true, started: true, entryFile: 'server.js'};
+            if (message.action === 'focusQuestionTab') return {ok: true};
+            if (message.action === 'onlineIdeStatus') {
+                return requests.length === 1
+                    ? {ok: true, done: true, passed: false, submitted: true, feedback: 'Test Case 6: Timeout 5000ms\nTest Case 7: TypeError: Cannot read properties of undefined (reading \'findOne\')'}
+                    : {ok: true, done: true, passed: true, submitted: true};
+            }
+            return {ok: true};
+        },
+        apiRequest: async (_path: string, _method: string, body: any) => {
+            requests.push(body);
+            const code = body.repair_attempt === 0
+                ? 'if (require.main === module) mongoose.connect(url); module.exports = app;'
+                : 'mongoose.connect(url); module.exports = { app, User };';
+            return {ok: true, data: {code_reviewed: true, provider: 'groq', results: JSON.stringify([{type: 'code', code}])}};
+        },
+        stopAutomation(state: string){automation.state = state; automation.runId++;},
+        displayResults(){},
+    });
+    const source = fs.readFileSync(`${__dirname}/content.js`, 'utf8');
+    vm.runInContext(source.slice(source.indexOf('    async function runOnlineIdeAutomation('), source.indexOf('    async function startPracticeAutomation(')), ctx);
+    await ctx.runOnlineIdeAutomation({title: 'User Management', text: 'Build User Management API', workspace: 'EXAMPLE5A1'});
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].repair_attempt, 0);
+    assert.equal(requests[1].repair_attempt, 1);
+    assert.equal(requests[1].starter_code, undefined);
+    assert.match(requests[1].text, /Timeout 5000ms/);
+    assert.ok(actions.includes('focusQuestionTab'));
+    assert.equal(batchCalls.length, 1);
+    assert.equal(batchCalls[0].phase, 'return');
 });

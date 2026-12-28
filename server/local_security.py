@@ -19,7 +19,7 @@ def redact(value, secrets=()):
     for secret in secrets:
         if secret:
             text = text.replace(secret, '[redacted]')
-    return re.sub(r'gsk_[\w-]+|\bsk-[\w-]+|Bearer\s+[^\s,;\"\'}]+', '[redacted]', text, flags=re.I)
+    return re.sub(r'gsk_[\w-]+|AIza[\w-]+|\bsk-[\w-]+|Bearer\s+[^\s,;\"\'}]+', '[redacted]', text, flags=re.I)
 
 
 def sanitize_data(value, secrets=()):

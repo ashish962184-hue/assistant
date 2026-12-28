@@ -10,7 +10,7 @@ function setup({changed=false,raw=false,code=false,mismatch=false}={}) {
     let current=question;
     const requests=[],errors=[],displayed=[],captures=[];
     const journalCountdownBadge={style:{visibility:''}};
-    const ctx=vm.createContext({window:{BrowserAssistantQuestionVisuals:{
+    const ctx=vm.createContext({chrome:{runtime:{sendMessage:async()=>({ok:true})}},window:{BrowserAssistantQuestionVisuals:{
         nodes:()=>code?[]:[{}],fingerprint:()=> 'chart-unchanged',
         capture:async()=>({images:['data:image/png;base64,FULL_CHART','data:image/png;base64,FULL_LEGEND'],fingerprint:'chart-unchanged'})}},
         location:{href:'https://learning.ccbp.in/primitive-coding/practice/a/b',origin:'https://learning.ccbp.in'},

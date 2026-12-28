@@ -139,8 +139,31 @@ journalTimerStorage.onChanged.addListener(changes => {
 void refreshPopupJournalTimers();
 setInterval(showJournalCountdown, 1000);
 
+const workspaceButton = document.querySelector<HTMLButtonElement>('#open-learning-workspace');
+workspaceButton?.addEventListener('click', () => {
+    void chrome.tabs.create({url: chrome.runtime.getURL('workspace.html')}).then(() => window.close());
+});
+const pagePanelButton = document.querySelector<HTMLButtonElement>('#open-page-panel');
 const separatePanelButton = document.querySelector<HTMLButtonElement>('#open-separate-panel');
 const separatePanelStatus = document.getElementById('separate-panel-status');
+if (pagePanelButton) {
+    pagePanelButton.addEventListener('click', async () => {
+        pagePanelButton.disabled = true;
+        if (separatePanelStatus) separatePanelStatus.hidden = true;
+        try {
+            const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+            const result = await chrome.runtime.sendMessage({action: 'panel:open-inline', targetTabId: tab?.id});
+            if (!result?.ok) throw Error(result?.error || 'Could not open the panel on this page.');
+            window.close();
+        } catch (error) {
+            if (separatePanelStatus) {
+                separatePanelStatus.textContent = error.message;
+                separatePanelStatus.hidden = false;
+            }
+            pagePanelButton.disabled = false;
+        }
+    });
+}
 if (separatePanelButton) {
     void chrome.storage.local.get('assistantPanelMode').then(settings => {
         if (settings.assistantPanelMode === 'separate') separatePanelButton.textContent = 'Resume separate panel for this tab';
@@ -157,6 +180,65 @@ if (separatePanelButton) {
             separatePanelStatus.textContent = error.message;
             separatePanelStatus.hidden = false;
             separatePanelButton.disabled = false;
+        }
+    });
+}
+const stealthOverlayButton = document.querySelector<HTMLButtonElement>('#open-stealth-overlay');
+if (stealthOverlayButton) {
+    stealthOverlayButton.addEventListener('click', async () => {
+        stealthOverlayButton.disabled = true;
+        if (separatePanelStatus) separatePanelStatus.hidden = true;
+        try {
+            await chrome.storage.local.set({ assistantGlobalHide: true });
+            const result = await chrome.runtime.sendMessage({
+                action: 'apiRequest',
+                path: '/stealth-overlay',
+                method: 'POST',
+                body: {},
+            });
+            if (!result?.ok) {
+                const detail = result?.data?.detail;
+                throw Error(typeof detail === 'string' ? detail : (result?.error || 'Could not launch native Stealth Overlay.'));
+            }
+            window.close();
+        } catch (error) {
+            if (separatePanelStatus) {
+                separatePanelStatus.textContent = error.message;
+                separatePanelStatus.hidden = false;
+            }
+            stealthOverlayButton.disabled = false;
+        }
+    });
+}
+const restartServerButton = document.querySelector<HTMLButtonElement>('#restart-server-btn');
+const stopServerButton = document.querySelector<HTMLButtonElement>('#stop-server-btn');
+if (restartServerButton) {
+    restartServerButton.addEventListener('click', async () => {
+        restartServerButton.disabled = true;
+        if (separatePanelStatus) { separatePanelStatus.textContent = 'Restarting server…'; separatePanelStatus.hidden = false; }
+        try {
+            const res = await chrome.runtime.sendMessage({ action: 'apiRequest', path: '/server/restart', method: 'POST', body: {} });
+            if (!res?.ok) throw Error(res?.error || 'Could not restart server.');
+            if (separatePanelStatus) separatePanelStatus.textContent = 'Server restarting…';
+        } catch (error) {
+            if (separatePanelStatus) separatePanelStatus.textContent = error.message;
+        } finally {
+            setTimeout(() => { restartServerButton.disabled = false; }, 2500);
+        }
+    });
+}
+if (stopServerButton) {
+    stopServerButton.addEventListener('click', async () => {
+        stopServerButton.disabled = true;
+        if (separatePanelStatus) { separatePanelStatus.textContent = 'Stopping server…'; separatePanelStatus.hidden = false; }
+        try {
+            const res = await chrome.runtime.sendMessage({ action: 'apiRequest', path: '/server/stop', method: 'POST', body: {} });
+            if (!res?.ok) throw Error(res?.error || 'Could not stop server.');
+            if (separatePanelStatus) separatePanelStatus.textContent = 'Server stopped. Use Start-Assistant.cmd to start again.';
+        } catch (error) {
+            if (separatePanelStatus) separatePanelStatus.textContent = error.message;
+        } finally {
+            stopServerButton.disabled = false;
         }
     });
 }

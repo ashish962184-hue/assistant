@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Browser Assistant | Workspace</title><link rel="stylesheet" href="workspace.css"></head>
+<body>
+<main id="workspace">
+  <header><div><p class="eyebrow">BA / BROWSER ASSISTANT</p><h1>Ask &amp; Code Workspace</h1><p>AI-assisted learning, writing and development.</p></div><button id="workspace-theme" type="button" aria-pressed="false">Glass appearance</button></header>
+  <p class="mode" id="workspace-mode" role="status">Normal appearance • Assistant visible</p>
+  <section aria-labelledby="ask-title">
+    <h2 id="ask-title">Ask a question</h2>
+    <p>Explore concepts, everyday questions, writing and coding. Answers may be incomplete or incorrect; this workspace has no automatic web browsing.</p>
+    <label for="workspace-question">Your question</label>
+    <textarea id="workspace-question" rows="6" maxlength="12000" placeholder="Explain how a hash table works, or help me understand a coding bug."></textarea>
+    <label class="check"><input id="workspace-cloud" type="checkbox"> Allow configured Groq/Gemini cloud providers (may send your question off-device and use quota)</label>
+    <p class="hint">Unchecked uses the local configured Ollama model only. Do not enter secrets or restricted assessment questions.</p>
+    <div class="actions"><button id="workspace-ask" type="button">Ask</button><button id="workspace-discard" type="button" disabled>Discard pending response</button></div>
+    <p id="workspace-answer-status" role="status">Ready.</p>
+    <pre id="workspace-answer" tabindex="0" aria-label="AI answer"></pre>
+    <button id="workspace-copy" disabled type="button">Copy answer</button>
+  </section>
+  <section aria-labelledby="demo-title">
+    <h2 id="demo-title">Paced code preview</h2>
+    <p>Paste a snippet you want to study, then watch it appear at an adjustable rate. This is a clearly labelled local demonstration, not automated typing on other sites. Nothing runs or submits.</p>
+    <label for="workspace-source">Source snippet</label><textarea id="workspace-source" rows="7" maxlength="20000" spellcheck="false" placeholder="Paste code or text here"></textarea>
+    <label for="workspace-speed">Preview pace: <output id="workspace-rate" for="workspace-speed">36 characters-based WPM</output></label>
+    <input id="workspace-speed" type="range" min="10" max="60" step="1" value="36">
+    <p class="hint">WPM uses five characters per word. This is a fixed visual playback speed, not simulated human input.</p>
+    <div class="actions"><button id="workspace-start" type="button">Start preview</button><button id="workspace-pause" type="button" disabled>Pause</button><button id="workspace-stop" type="button" disabled>Stop</button></div>
+    <p id="workspace-preview-status" role="status">Preview idle.</p>
+    <progress id="workspace-progress" max="1" value="0" aria-label="Preview completion"></progress>
+    <label for="workspace-output">Read-only preview output</label><textarea id="workspace-output" rows="8" readonly spellcheck="false"></textarea>
+  </section>
+  <footer>Assistant workspace — visible in the browser at all times. Press Alt+Shift+G here to switch appearance. No autonomous site edits.</footer>
+</main>
+<script src="workspace.js"></script>
+</body></html>

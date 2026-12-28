@@ -19,7 +19,7 @@ function harness(stored, response = {ok: true, status: 200, body: '{"status":"ok
         }},
     };
     const ctx = vm.createContext({
-        chrome, URL, importScripts() {}, console, AbortSignal: {timeout: () => ({})},
+        chrome, URL, importScripts() {}, siteGranted: async()=>true, authorizeBrowserMessage:async()=>({allowed:true}), console, AbortSignal: {timeout: () => ({})},
         setInterval: () => 0, clearInterval() {},
         fetch: async (url, options) => { requests.push({url, options}); return {...response, text: async () => response.body}; },
     });

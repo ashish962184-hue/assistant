@@ -92,6 +92,16 @@ test('verified matrix options tolerate display notation while preserving signs, 
         ['Option A: [[3,-1],[-5,2]]', []],
         ['Option B: [[3,-5],[-1,2]]', []],
     ]) assert.deepEqual(Array.from(context.answerIndexesFromResult([{ answer }], question)), expected);
+    const renderedQuestion = {
+        text: 'If A = [[2,0,-3],[1,4,5],[-1,2,6]], B = [[3,-2,1],[0,1,-4],[5,-1,2]]. Find A + B.',
+        options: [
+            { index: 0, text: '[[1,2,-4],[1,3,9],[-6,3,4]]' },
+            { index: 1, text: '[[5,-2,-2],[1,5,1],[4,1,8]]' },
+            { index: 2, text: '[[0.207,0.355,0.002],[0.091,0.823,-0.566]]' },
+        ],
+    };
+    assert.deepEqual(Array.from(context.answerIndexesFromResult([{ answer: 'Option B: \\begin{bmatrix}5 & -2 & -2 \\\\ 1 & 5 & 1 \\\\ 4 & 1 & 8\\end{bmatrix}' }], renderedQuestion)), [1]);
+    assert.deepEqual(Array.from(context.answerIndexesFromResult([{ answer: 'Option C: [[0.2070, 0.355, 0.0020], [0.091, 0.823, -0.566]]' }], renderedQuestion)), [2]);
 });
 
 test('question diagnostic exports only the question region and strips active content', () => {
@@ -157,6 +167,32 @@ test('answer mapping requires the option letter and text to agree for text and c
     assert.deepEqual(Array.from(context.answerIndexesFromResult([
         { answer: 'Option B: 16.67%' }, { answer: 'Option A: 24.78%' },
     ], question)), []);
+});
+
+test('answer mapping matches equivalent KaTeX fractions and exponents while rejecting wrong option letters', () => {
+    const src = fs.readFileSync(`${__dirname}/content.js`, 'utf8');
+    const context = vm.createContext({});
+    vm.runInContext(src.slice(src.indexOf('    function answerIndexesFromResult'), src.indexOf('    function updateAutomationUI')), context);
+    const question = { options: ['5B', '\\frac{1}{5} B', 'B^{-1}', 'AB'].map((text, index) => ({ text, index })) };
+    for (const [answer, expected] of [
+        ['Option B: \\frac{1}{5} B', [1]],
+        ['Option B: 1/5 B', [1]],
+        ['Option B: (1/5)B', [1]],
+        ['1/5 B', [1]],
+        ['Option C: B^-1', [2]],
+        ['Option A: 1/5 B', []],
+    ]) {
+        assert.deepEqual(Array.from(context.answerIndexesFromResult([{ answer }], question)), expected, String(answer));
+    }
+    const rowOps = { options: ['R_2 \\rightarrow R_2 - R_1', 'R_2 \\rightarrow R_2 - 2R_1', 'R_1 \\rightarrow R_1 - 2R_2', 'R_2 \\rightarrow 2R_2 - R_1'].map((text, index) => ({ text, index })) };
+    for (const [answer, expected] of [
+        ['Option B: R_2 -> R_2 - 2R_1', [1]],
+        ['Option B: R₂ → R₂ − 2R₁', [1]],
+        ['R2 -> R2 - 2R1', [1]],
+        ['Option A: R_2 -> R_2 - 2R_1', []],
+    ]) {
+        assert.deepEqual(Array.from(context.answerIndexesFromResult([{ answer }], rowOps)), expected, String(answer));
+    }
 });
 
 test('semantic adapter reads short answers and rejects ambiguous fields', () => {
@@ -240,7 +276,7 @@ test('MCQ with identical choices but a different prompt is rejected', () => {
 
 test('background requests have bounded timeouts and identify timeout errors', async () => {
     let listener; let duration;
-    const context = vm.createContext({ importScripts() {},
+    const context = vm.createContext({ importScripts() {}, siteGranted: async()=>true, authorizeBrowserMessage:async()=>({allowed:true}),
         chrome: { alarms: {create(){},onAlarm:{addListener(){}}}, runtime: {onInstalled:{addListener(){}}, onMessage: { addListener: fn => { listener = fn; } } } },
         AbortSignal: { timeout: ms => { duration = ms; return {}; } },
         fetch: async () => { const error = new Error('timeout'); error.name = 'TimeoutError'; throw error; },
@@ -257,4 +293,33 @@ test('ordering drag is injected into the page main world only for CCBP', () => {
     assert.match(source, /world: 'MAIN'/);
     assert.match(source, /browserAssistantOrderingDrag/);
     assert.match(source, /learning\.ccbp\.in/);
+});
+
+test('exam MCQ identity ignores ticking countdowns, save badges, and Ace cache updates', () => {
+    const { parseHTML } = require('linkedom');
+    const { document, window } = parseHTML(`<html><body><main id="exam-question-container">
+        <div id="exam-question-wrapper-id">
+            <div><span class="sc-clock">Time Left: <b>29:45</b></span><span>Saving...</span></div>
+            <p>What angle is formed at 12:30 on a clock?</p>
+            <div class="ace_editor"><div class="ace_line">int x = 1;</div></div>
+        </div>
+        <form>
+            <label><input type="radio" name="q">165 degrees</label>
+            <label><input type="radio" name="q">180 degrees</label>
+        </form>
+    </main></body></html>`);
+    window.HTMLElement.prototype.getClientRects = () => [{}];
+    let cached;
+    const ctx = vm.createContext({ window, URL, browserAssistantCachedMcqSnippet: () => cached });
+    vm.runInContext(fs.readFileSync(`${__dirname}/automation-policy.js`, 'utf8'), ctx);
+    const adapter = window.BrowserAssistantAutomationPolicy.getAdapter('semantic-mcq');
+    const before = adapter.getQuestion(document);
+    assert.match(before.text, /12:30/);
+    assert.doesNotMatch(before.text, /29:45|Saving/);
+    document.querySelector('b').textContent = '29:43';
+    document.querySelector('#exam-question-wrapper-id span:last-child').textContent = 'Saved';
+    cached = 'int x = 1;\nint y = 2;';
+    const after = adapter.getQuestion(document);
+    assert.equal(after.identityText, before.identityText);
+    assert.match(after.identityText, /12:30/);
 });

@@ -9,7 +9,7 @@ function background({granted,fetchError}={}) {
         runtime:{id:'ours',onInstalled:{addListener(){}},onMessage:{addListener(fn){listener=fn;}},getManifest:()=>({version:'test'})},
         tabs:{query:async()=>[],sendMessage:async()=>{}},
         permissions:{contains:async()=>granted}};
-    const ctx=vm.createContext({chrome,URL,importScripts(){},AbortSignal:{timeout:()=>({})},console,
+    const ctx=vm.createContext({chrome,URL,importScripts(){}, siteGranted: async()=>true, authorizeBrowserMessage:async()=>({allowed:true}),AbortSignal:{timeout:()=>({})},console,
         fetch:async()=>{if(fetchError)throw fetchError;return {ok:true,headers:{get:()=>'image/png'}};}});
     vm.runInContext(fs.readFileSync(`${__dirname}/background.js`,'utf8'),ctx);
     const sender={id:'ours',url:'https://learning.ccbp.in/practice/x',tab:{id:7,windowId:3,url:'https://learning.ccbp.in/practice/x'}};

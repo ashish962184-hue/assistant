@@ -75,13 +75,13 @@ async function checkWorkspaceUpdate() {
     finally {updateCheckRunning=false;}
 }
 async function attachUpdatedPanels() {
-    const manifest=chrome.runtime.getManifest();
-    const tabs=(await chrome.tabs.query({})).filter(tab=>/^https?:\/\//.test(tab.url || ''));
-    for(const tab of tabs) {
+    const manifest = chrome.runtime.getManifest();
+    const tabs = (await chrome.tabs.query({})).filter(tab=>/^https?:\/\//.test(tab.url || ''));
+    for (const tab of tabs) {
         try {
-            const existing=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>Boolean(document.getElementById('assistant-root'))});
-            if(existing[0]?.result) continue;
-            for(const group of manifest.content_scripts) {
+            const existing = await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>Boolean(document.getElementById('assistant-root'))});
+            if (existing[0]?.result) continue;
+            for (const group of manifest.content_scripts) {
                 await chrome.scripting.insertCSS({target:{tabId:tab.id},files:group.css || []});
                 await chrome.scripting.executeScript({target:{tabId:tab.id},files:group.js});
             }
@@ -140,6 +140,24 @@ async function updateJournalBadge() {
             chrome.action.setBadgeBackgroundColor({color: '#111315'}),
             chrome.action.setTitle({title: active ? `Browser Assistant · ${timers.length > 1 ? 'Next journal' : 'Journal'}: about ${minutes} min left` : 'Browser Assistant'}),
         ]);
+        const stored = await storage.get<AssistantJournalTimerData>();
+        const staleNow = Date.now();
+        const staleKeys = Object.entries(stored)
+            .filter(([key, value]) => {
+                if (key.startsWith('assistantJournalTimer:') && typeof value === 'number') {
+                    const path = key.slice('assistantJournalTimer:'.length);
+                    return value <= staleNow || Boolean(stored[`assistantJournalConfirmed:${path}`]);
+                }
+                if (key === 'assistantJournalTimer' && value && typeof value === 'object') {
+                    const entry = value as Partial<AssistantJournalTimer>;
+                    const path = typeof entry.path === 'string' ? entry.path.replace(/\/$/, '') : '';
+                    return (typeof entry.deadline === 'number' && entry.deadline <= staleNow)
+                        || (path && Boolean(stored[`assistantJournalConfirmed:${path}`]));
+                }
+                return false;
+            })
+            .map(([key]) => key);
+        if (staleKeys.length && typeof storage.remove === 'function') await storage.remove(staleKeys);
     } catch { /* Retry when the timer changes or on the next alarm. */ }
 }
 
@@ -157,7 +175,9 @@ chrome.commands?.onCommand.addListener(async (command: string) => {
     if (!match) return;
     const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
     if (!tab?.id) return;
-    try { await chrome.tabs.sendMessage(tab.id, {action: `panel:${match[1]}`}, {frameId: 0}); }
+    try {
+        await chrome.tabs.sendMessage(tab.id, {action: `panel:${match[1]}`}, {frameId: 0});
+    }
     catch { /* Not a page the assistant can run on. */ }
 });
 
@@ -170,6 +190,29 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         void checkWorkspaceUpdate();
         return false;
     }
+    if (request.action === 'panel:open-inline' && sender.id === chrome.runtime.id) {
+        (async () => {
+            const tabId = Number.isInteger(request.targetTabId) ? request.targetTabId
+                : (await chrome.tabs.query({active: true, lastFocusedWindow: true}))[0]?.id;
+            if (!tabId) return {ok: false, error: 'Open an http or https webpage tab first.'};
+            const tab = await chrome.tabs.get(tabId).catch(() => null);
+            if (!tab || !/^https?:\/\//.test(tab.url || '')) {
+                return {ok: false, error: 'Browser Assistant works on normal http/https webpages (not chrome:// pages).'};
+            }
+            try {
+                const sent = await chrome.tabs.sendMessage(tabId, {action: 'panel:open'}, {frameId: 0});
+                return sent?.ok ? {ok: true} : {ok: false, error: 'The separate panel window is already open for this tab.'};
+            } catch { /* Page may have been open before extension load; inject scripts now. */ }
+            const manifest = chrome.runtime.getManifest();
+            for (const group of manifest.content_scripts) {
+                if (group.css?.length) await chrome.scripting.insertCSS({target: {tabId}, files: group.css});
+                if (group.js?.length) await chrome.scripting.executeScript({target: {tabId}, files: group.js});
+            }
+            await chrome.tabs.sendMessage(tabId, {action: 'panel:open'}, {frameId: 0});
+            return {ok: true};
+        })().then(sendResponse).catch(error => sendResponse({ok: false, error: error.message}));
+        return true;
+    }
     if (['panel:open', 'panel:snapshot', 'panel:action', 'panel:return', 'panel:target-status'].includes(request.action)) {
         if (request.action === 'panel:snapshot' && sender.id === chrome.runtime.id) void checkWorkspaceUpdate();
         return browserAssistantDetachedMessage(request, sender, sendResponse);
@@ -177,6 +220,31 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
     if (request.action === 'journalCountdowns' && sender.id === chrome.runtime.id) {
         chrome.storage.local.get<AssistantJournalTimerData>().then(data => sendResponse(activeJournalTimers(data)))
             .catch(() => sendResponse([]));
+        return true;
+    }
+    if (request.action === 'dismissJournalCountdowns' && sender.id === chrome.runtime.id) {
+        (async () => {
+            const storage = chrome.storage.local;
+            const data = await storage.get<AssistantJournalTimerData>();
+            const requested = Array.isArray(request.paths)
+                ? request.paths.filter((path): path is string => typeof path === 'string' && /^\/modules\/reflective-journal\/[^/]+$/.test(path))
+                : [];
+            const targetPaths = requested.length ? requested : activeJournalTimers(data).map(timer => timer.path);
+            if (!targetPaths.length) return {ok: true, cleared: 0};
+            const updates: Record<string, unknown> = {};
+            const removals: string[] = [];
+            for (const path of targetPaths) {
+                updates[`assistantJournalConfirmed:${path}`] = true;
+                removals.push(`assistantJournalTimer:${path}`);
+            }
+            const lastPath = typeof data.assistantJournalTimer?.path === 'string'
+                ? data.assistantJournalTimer.path.replace(/\/$/, '') : '';
+            if (lastPath && targetPaths.includes(lastPath)) removals.push('assistantJournalTimer');
+            await storage.set(updates);
+            if (removals.length && typeof storage.remove === 'function') await storage.remove(removals);
+            await updateJournalBadge();
+            return {ok: true, cleared: targetPaths.length};
+        })().then(sendResponse).catch(() => sendResponse({ok: false}));
         return true;
     }
     if (request.action === 'questionImage') {
@@ -240,7 +308,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (['focusOnlineIde','runOnlineIde','onlineIdeStatus'].includes(request.action)) {
-        const questionPath = /^\/question\/([a-f0-9-]{36})\/?$/i;
+        const questionPath = /\/([a-f0-9-]{36})\/?$/i;
         let questionId;
         try {
             const page = new URL(sender.tab.url || sender.url);
@@ -254,33 +322,74 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             return false;
         }
         (async () => {
-            const tabs = await chrome.tabs.query({windowId: sender.tab.windowId});
-            const matches = tabs.filter(tab => {
+            const matchTab = (tab: chrome.tabs.Tab) => {
                 try {
                     const url = new URL(tab.url || tab.pendingUrl);
                     return url.origin === 'https://learning.ccbp.in' && /^\/ide\/[a-z0-9]+\/?$/i.test(url.pathname)
                         && url.searchParams.get('q_id') === questionId;
                 } catch { return false; }
-            });
-            const ide = matches.find(tab => tab.active) || matches[0];
+            };
+            const sameWindowTabs = await chrome.tabs.query({windowId: sender.tab.windowId});
+            let matches = sameWindowTabs.filter(matchTab);
+            if (!matches.length) matches = (await chrome.tabs.query({})).filter(matchTab);
+            const workspaces = new Set(matches.map(tab => {
+                try { return new URL(tab.url || tab.pendingUrl).pathname.split('/')[2]; } catch { return ''; }
+            }).filter(Boolean));
+            const ide = matches.find(tab => tab.active) || matches[matches.length - 1];
+            const tryActivate = async (tab: chrome.tabs.Tab) => {
+                try {
+                    if (tab.windowId !== undefined && tab.windowId !== sender.tab.windowId && chrome.windows?.update) {
+                        await chrome.windows.update(tab.windowId, {focused: true}).catch(() => {});
+                    }
+                    await chrome.tabs.update(tab.id, {active: true});
+                    return '';
+                } catch (err: any) {
+                    return err?.message || 'Waiting for Chrome to switch to the IDE tab.';
+                }
+            };
             if (request.action !== 'focusOnlineIde') {
-                if (!ide || matches.length !== 1) return {ok:false,error:'A unique IDE tab for this question is required.'};
+                if (!ide) return {ok:false,retry:true,error:'Waiting for the IDE tab to open.'};
+                if (workspaces.size > 1) return {ok:false,error:'Multiple IDE workspaces are open for this question. Close extra IDE tabs and try again.'};
                 const workspace = new URL(ide.url || ide.pendingUrl).pathname.split('/')[2];
                 if (request.workspace !== workspace || !/^[a-z0-9]{6,24}$/i.test(workspace)
                     || !/^[a-f0-9-]{36}$/.test(request.token || '')) return {ok:false,error:'The portal submit command and IDE workspace do not match.'};
-                if (request.action === 'runOnlineIde' && (!ide.active || typeof request.code !== 'string'
-                    || !request.code.trim() || new TextEncoder().encode(request.code).length > 12000)) {
-                    return {ok:false,error:'The matching IDE must be active and the app.js source must be at most 12 KB.'};
+                if (request.action === 'runOnlineIde') {
+                    if (typeof request.code !== 'string' || !request.code.trim()
+                        || new TextEncoder().encode(request.code).length > 12000) {
+                        return {ok:false,error:'The app.js source must be at most 12 KB.'};
+                    }
+                    if (!ide.active) {
+                        const activateErr = await tryActivate(ide);
+                        return {ok:false,retry:true,error:activateErr || 'Activating the matching IDE tab.'};
+                    }
                 }
                 const results = await chrome.scripting.executeScript({target:{tabId:ide.id,allFrames:true},world:'MAIN',
                     func:browserAssistantOnlineIde,
-                    args:[request.action,workspace,questionId,request.token,request.action === 'runOnlineIde' ? request.code : null]});
+                    args:[request.action,workspace,questionId,request.token,request.action === 'runOnlineIde' ? request.code : null,Boolean(request.replace)]});
                 const frameResults = results.map(entry=>entry.result).filter(Boolean);
                 return frameResults.length === 1 ? frameResults[0] : {ok:false,retry:true,error:'The IDE workspace is still opening.'};
             }
-            if (ide && !ide.active) await chrome.tabs.update(ide.id, {active:true});
+            if (ide && !ide.active) await tryActivate(ide);
             return {ok:true,found:Boolean(ide)};
         })().then(sendResponse).catch(error=>sendResponse({ok:false,error:error.message}));
+        return true;
+    }
+    if (request.action === 'focusQuestionTab') {
+        if (!sender.tab || sender.id !== chrome.runtime.id) {
+            sendResponse({ok:false});
+            return false;
+        }
+        (async () => {
+            try {
+                if (sender.tab.windowId !== undefined && chrome.windows?.update) {
+                    await chrome.windows.update(sender.tab.windowId, {focused: true}).catch(() => {});
+                }
+                await chrome.tabs.update(sender.tab.id, {active: true});
+                return {ok:true};
+            } catch {
+                return {ok:false};
+            }
+        })().then(sendResponse);
         return true;
     }
     if (request.action === 'codingEditor') {
@@ -327,17 +436,22 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
     }
 
     if (request.action === "apiRequest") {
-        const allowedMethods = {'/health':['GET'],'/solve':['POST'],'/solve-vision':['POST'],
+        const allowedMethods = {'/health':['GET'],'/solve':['POST'],'/solve-vision':['POST'],'/solve-capture':['POST'],'/stealth-overlay':['POST'],'/overlay/state':['POST'],'/server/restart':['POST'],'/server/stop':['POST'],'/ask':['POST'],
             '/history':['GET','POST','DELETE'],'/automation-history':['GET','PUT'],'/journal':['POST']};
         const method = request.method || 'POST';
         if (sender.id !== chrome.runtime.id || !allowedMethods[request.path]?.includes(method)) {
             sendResponse({ error: "Blocked API sender, path or method" });
             return false;
         }
+        // The new general question route accepts only the visible extension-owned workspace.
+        if (request.path === '/ask' && !['workspace.html','popup.html'].some(path => sender.url === chrome.runtime.getURL(path))) {
+            sendResponse({error: 'Open the Browser Assistant popup or Ask & Code Workspace to ask a general question.'});
+            return false;
+        }
         let body;
         try { body = request.body === undefined ? undefined : JSON.stringify(request.body); }
         catch { sendResponse({error:'Invalid API request body'}); return false; }
-        const longRequest = ['/solve','/solve-vision','/journal'].includes(request.path);
+        const longRequest = ['/solve','/solve-vision','/journal','/ask'].includes(request.path);
         // Chrome documents an API pulse for bounded long-running operations.
         // Keep only an active inference request alive; never run an idle timer.
         const keepAlive = longRequest && typeof chrome.runtime.getPlatformInfo === 'function'
@@ -345,6 +459,10 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         let attempted = 'the configured server';
         void readApiSettings().then(async settings => {
             attempted = settings.baseUrl;
+            if (request.path === '/ask' && !['localhost','127.0.0.1','[::1]'].includes(new URL(settings.baseUrl).hostname)) {
+                sendResponse({error: 'Ask & Code uses only a local backend. Set the Server URL to http://127.0.0.1:8000 in the popup.'});
+                return;
+            }
             const headers: Record<string, string> = { "Content-Type": "application/json" };
             if (settings.token) headers["X-Assistant-Token"] = settings.token;
             const response = await fetch(`${settings.baseUrl}${request.path}`, {
@@ -378,3 +496,50 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
     sendResponse({ error: `Unknown action: ${request.action}` });
     return false;
 });
+
+// Forward queued commands from the native Stealth Overlay to the active web tab.
+function scheduleOverlayPoll() {
+    if (typeof setTimeout !== 'function' || typeof chrome?.tabs?.query !== 'function') return;
+    setTimeout(() => {
+        void readApiSettings().then(async settings => {
+            const headers: Record<string, string> = {};
+            if (settings.token) headers["X-Assistant-Token"] = settings.token;
+            const res = await fetch(`${settings.baseUrl}/overlay/command`, {
+                signal: AbortSignal.timeout(1500),
+                headers,
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            if (!data?.command) return;
+            let tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+            let target = tabs.find(t => t.id !== undefined && /^https?:\/\//.test(t.url || ''));
+            if (!target) {
+                tabs = await chrome.tabs.query({ active: true, windowType: 'normal' });
+                target = tabs.find(t => t.id !== undefined && /^https?:\/\//.test(t.url || ''));
+            }
+            const pushOverlayError = (message: string) =>
+                fetch(`${settings.baseUrl}/overlay/state`, {
+                    signal: AbortSignal.timeout(1500),
+                    method: 'POST',
+                    headers: { ...headers, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ error: message }),
+                }).catch(() => undefined);
+
+            if (target?.id === undefined) {
+                await pushOverlayError('No active web tab found. Focus a webpage in Chrome and try again.');
+                return;
+            }
+            const ack = await chrome.tabs.sendMessage(target.id, {
+                action: 'overlay:command',
+                command: data.command,
+                mode: data.mode || 'auto',
+                language: data.language || null,
+                speed: data.speed || null,
+            }, { frameId: 0 }).catch(() => null);
+            if (!ack?.ok) {
+                await pushOverlayError('Refresh this Chrome tab (and reload Browser Assistant in chrome://extensions) so the Stealth Overlay can control it.');
+            }
+        }).catch(() => undefined).finally(scheduleOverlayPoll);
+    }, 800);
+}
+scheduleOverlayPoll();

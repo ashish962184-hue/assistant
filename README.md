@@ -27,9 +27,18 @@ existing code, generates and submits a solution, and returns to the list only af
 a confirmed passing result. It follows numbered pages within the selected filters.
 Keep the browser tab and local AI server open; Pause/Resume and Stop are available.
 Failed tests, unsupported layouts, or unconfirmed results stop the batch with a reason.
-Reloading during solving/submission stops rather than submitting twice. Starting on
-a single question still solves just that question. Batch behavior has fixture tests;
-completion on the live portal has not been verified.
+Reloading during solving/submission stops rather than submitting twice. Batch behavior
+has fixture tests; completion on the live portal has not been verified.
+
+### Where to start and where automation completes
+
+| Practice Type | Where to Start | What It Automates & Where It Stops |
+|---|---|---|
+| **MCQ / Aptitude / Class Quiz** (`Alt+A`) | Practice intro page (`Start Practice`), any question, or an already submitted question showing `Next` | Answers & submits each question through `Next`, advances across sequential `MCQ Practice` / `Proceed` controls when available, or submits a complete class quiz and stops at completion. |
+| **Course Coding Practice** (`Alt+A`) | The Coding Practice list (`TESTCASES PASSED` / `SCORE`) **or** inside any question showing `← Coding Practice \| ...` | Solves each unsolved row (skipping `10/10` / `Solved`), returns via `← Coding Practice \| ...` after `Accepted`, and stops (`COMPLETED`) once all questions in that practice pass. |
+| **Question Bank** (`/problems-set`, `Alt+A`) | `/problems-set` page 1 with **Not Attempted** & **In Progress** checked | Solves all eligible rows across numbered pages until the final page (`range.end >= range.total`). Starting on a standalone `/question/...` without a Coding Practice header solves only that single question. |
+| **Single Question** (`Shift+4` / `Shift+3`) | Any single question currently on screen | `Shift+4` answers and submits only that screen (never clicks `Next` or final Submit); `Shift+3` only selects the answer without submitting. |
+| **Journal** (`Alt+Shift+J` or `Alt+A`) | Course journal list or open journal item | Completes available journal entries on the page. |
 
 Use Chrome, Python **3.11+**, and either a Groq key or an installed Ollama model for text scans. Building from source or running contributor tests requires Node.js **22.18+**. Chrome internal pages cannot run content scripts; other Chromium browsers are not verified here. Firefox is not supported by this manifest.
 
@@ -132,3 +141,15 @@ Small, focused contributions are welcome. Start with the [contribution guide](CO
 [API](docs/API.md) · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Launch checklist](docs/LAUNCH.md)
 
 Licensed under the [MIT license](LICENSE). The existing attribution is preserved; the repository owner must confirm rights to publish before launch.
+
+
+## Ask & Code Workspace (local)
+
+Open the extension popup and choose **Open Ask & Code Workspace**. The workspace answers user-entered questions with the configured local Ollama model by default. Enable cloud providers per question only if you agree to send that text to the configured Groq/Gemini service; provider limits and possible charges apply. The general-answer route never sends page contents or screenshots automatically, and accepts only a local backend through the extension. It does not browse live facts and does not guarantee accuracy.
+
+The **Paced code preview** reveals a user-provided snippet in its own read-only preview at 10–60 WPM (five characters per word), with pause, resume and stop. It does not type into third-party websites, execute code, or submit assessments. The glass appearance toggle (Alt+Shift+G while inside the workspace) retains a clear visible Assistant label and readable controls.
+
+
+### Compact popup (2.9.41)
+
+Click the Browser Assistant toolbar icon and select Ask a question or Code preview directly in the visible popup. The optional full-screen workspace is still available for larger answers. Switching away from Code preview pauses it; closing the popup stops it. Alt+Shift+G within the popup or the appearance button switches between normal and glass appearances. Reload the extension and restart an old backend when safe.

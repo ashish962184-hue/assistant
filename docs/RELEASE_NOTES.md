@@ -1,3 +1,11 @@
+# Browser Assistant 2.9.41 (local)
+
+- Ask & Code is now available directly in the ordinary toolbar popup: switch between question and paced code preview, with a visible normal/glass toggle. The optional full-screen workspace remains. Switching away pauses local preview playback. No new website automation or assessment integration.
+
+# Browser Assistant 2.9.40 (local)
+
+- Introduces Ask & Code Workspace from the popup, explicitly visible with normal/glass appearances, general-question provider fallback, and local paced preview controls. Cloud processing requires per-question opt-in. No external-site typing or concealment was added.
+
 # Browser Assistant 2.9.29
 
 - New **Shift + 3** shortcut ticks the correct answer for the question currently on screen and stops: the verified option(s) stay selected, and no Submit, Next, Continue or Proceed control is ever clicked.

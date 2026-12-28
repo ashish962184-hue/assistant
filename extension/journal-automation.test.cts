@@ -154,7 +154,7 @@ test('an extension update clears retired reminder settings while retaining journ
             remove: async keys => { for (const key of keys) delete data[key]; },
         }},
     };
-    const ctx = vm.createContext({chrome, Date: {now: () => deadline - 1700000}, AbortSignal, importScripts() {},
+    const ctx = vm.createContext({chrome, Date: {now: () => deadline - 1700000}, AbortSignal, importScripts() {}, siteGranted: async()=>true, authorizeBrowserMessage:async()=>({allowed:true}),
         fetch: async url => { requests.push(url); return {ok: false}; }});
     vm.runInContext(fs.readFileSync(`${__dirname}/background.js`, 'utf8'), ctx);
     onAlarm({name: 'assistant-workspace-update'});
@@ -398,4 +398,103 @@ test('assessment-list shortcut opens the ongoing pencil once and ignores missed/
     assert.equal(JSON.parse(stored.get('assistantPendingJournal')).path,'/modules/reflective-journal/journal1');
     globals.BrowserAssistantJournal.stop();
     assert.equal(stored.has('assistantPendingJournal'),false);
+});
+
+test('completed journal timers clear across redirects, assessments list sync, and overlay dismiss', async () => {
+    const donePath = '/modules/reflective-journal/done-one';
+    const livePath = '/modules/reflective-journal/still-open';
+    const data: Record<string, unknown> = {
+        [`assistantJournalTimer:${donePath}`]: 9000000,
+        [`assistantJournalTimer:${livePath}`]: 9500000,
+        assistantJournalTimer: {path: donePath, deadline: 9000000},
+    };
+    const storage = {
+        get: async (keys?: string | string[]) => {
+            if (!keys) return {...data};
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.filter(k => Object.hasOwn(data, k)).map(k => [k, data[k]]));
+        },
+        set: async (values: Record<string, unknown>) => Object.assign(data, values),
+        remove: async (keys: string | string[]) => {
+            for (const key of Array.isArray(keys) ? keys : [keys]) delete data[key];
+        },
+        onChanged: {addListener() {}},
+    };
+    const {window: listWin} = parseHTML(
+        '<html><body><table>'
+        + `<tr><td>Reflective Journal 7</td><td>Submitted</td><td><a href="${donePath}">View</a></td></tr>`
+        + `<tr><td>Reflective Journal 8</td><td>Ongoing</td><td><a href="${livePath}">Edit</a></td></tr>`
+        + '</table><div id="assistant-journal-list-clock" hidden></div></body></html>',
+    );
+    listWin.Element.prototype.getClientRects = () => [{}];
+    const listGlobals: Record<string, unknown> = {
+        document: listWin.document,
+        location: {origin: 'https://sidus.net', pathname: '/modules/assessments/assessments'},
+        Event: listWin.Event, URL, Date: {now: () => 5000000},
+        setInterval: () => 1, clearInterval() {},
+        chrome: {storage: {local: storage}},
+    };
+    listGlobals.window = listGlobals;
+    vm.runInNewContext(fs.readFileSync(`${__dirname}/journal-automation.js`, 'utf8'), listGlobals);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(data[`assistantJournalConfirmed:${donePath}`], true);
+    assert.equal(Object.hasOwn(data, `assistantJournalTimer:${donePath}`), false);
+    assert.equal(Object.hasOwn(data, 'assistantJournalTimer'), false);
+    assert.equal(data[`assistantJournalTimer:${livePath}`], 9500000);
+    assert.equal(Object.hasOwn(data, `assistantJournalConfirmed:${livePath}`), false);
+
+    let messageListener: ((req: unknown, sender: unknown, reply: (res: unknown) => void) => unknown) | undefined;
+    const bgChrome = {
+        alarms: {create() {}, onAlarm: {addListener() {}}},
+        runtime: {id: 'ours', onInstalled: {addListener() {}}, onMessage: {addListener(fn: typeof messageListener) { messageListener = fn; }}},
+        storage: {local: storage},
+        action: {setBadgeText() {}, setBadgeBackgroundColor() {}, setTitle() {}},
+    };
+    const bgCtx = vm.createContext({chrome: bgChrome, Date: {now: () => 5000000}, importScripts() {}, siteGranted: async()=>true, authorizeBrowserMessage:async()=>({allowed:true}), AbortSignal});
+    vm.runInContext(fs.readFileSync(`${__dirname}/background.js`, 'utf8'), bgCtx);
+    const {document: siteDoc} = parseHTML('<html><body><div id="assistant-root" hidden></div></body></html>');
+    let shadow!: ShadowRoot;
+    const origCreate = siteDoc.createElement.bind(siteDoc);
+    siteDoc.createElement = (...args: [string]) => {
+        const el = origCreate(...args);
+        if (args[0] === 'div') {
+            const attach = el.attachShadow.bind(el);
+            el.attachShadow = (opts: ShadowRootInit) => { shadow = attach(opts); return shadow; };
+        }
+        return el;
+    };
+    const sent: unknown[] = [];
+    const overlayCtx = vm.createContext({
+        document: siteDoc,
+        location: {origin: 'https://chatgpt.com', pathname: '/'},
+        chrome: {
+            storage: {local: {onChanged: {addListener() {}, removeListener() {}}}},
+            runtime: {
+                sendMessage: (msg: {action: string; paths?: string[]}) => {
+                    sent.push(msg);
+                    if (msg.action === 'journalCountdowns') {
+                        return Promise.resolve([{path: livePath, deadline: 9500000}]);
+                    }
+                    return new Promise(resolve => messageListener?.(msg, {id: 'ours'}, resolve));
+                },
+            },
+        },
+        Date: {now: () => 5000000},
+        window: {setTimeout: () => 1, clearTimeout() {}},
+    });
+    const contentSource = fs.readFileSync(`${__dirname}/content.js`, 'utf8');
+    vm.runInContext(contentSource.slice(0, contentSource.indexOf('(function () {')), overlayCtx);
+    const ctrl = new AbortController();
+    const {badge} = overlayCtx.mountJournalCountdown(ctrl.signal);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(badge.isConnected, true);
+    const dismissBtn = shadow.querySelector('button[aria-label="Dismiss journal timers"]') as HTMLButtonElement;
+    assert.ok(dismissBtn);
+    dismissBtn.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(badge.isConnected, false);
+    assert.equal(data[`assistantJournalConfirmed:${livePath}`], true);
+    assert.equal(Object.hasOwn(data, `assistantJournalTimer:${livePath}`), false);
+    assert.equal(sent.some((m: any) => m.action === 'dismissJournalCountdowns'), true);
+    ctrl.abort();
 });

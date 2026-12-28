@@ -40,6 +40,29 @@ test('external IDE question keeps all Node.js requirements and uses only the por
     assert.equal(detect(portal),null);
 });
 
+test('external IDE question also detects Node.js Mongoose layouts on course-practice URLs', () => {
+    const {document,window} = parseHTML(`<html><body><main>
+        <div role="tabpanel">
+            <h2>User Management</h2>
+            <h3>User Management System with Mongoose</h3>
+            <p>Create a Node.js application that implements a user management system using Mongoose.</p>
+        </div>
+    </main><aside><span>ccbp submit NJSCP3F1KG</span><button>Preview code</button><button>Open IDE</button></aside></body></html>`);
+    window.HTMLElement.prototype.getClientRects = () => [{}];
+    const ctx = vm.createContext({window,document});
+    vm.runInContext(fs.readFileSync(`${__dirname}/coding-automation.js`, 'utf8'),ctx);
+    const coursePractice = {
+        origin:'https://learning.ccbp.in',
+        pathname:'/coding-practice/practice/course-slug/11111111-2222-4333-8444-555555555555'
+    };
+    const found = window.BrowserAssistantCoding.getOnlineIdeQuestion(document,coursePractice);
+    assert.equal(found.title,'User Management');
+    assert.match(found.text,/Mongoose/);
+    assert.doesNotMatch(found.text,/ccbp submit/);
+    assert.equal(found.workspace,'NJSCP3F1KG');
+    assert.equal(found.button.textContent.trim(),'Open IDE');
+});
+
 test('detects screenshot-style description and plain Python 3.10 toolbar label', () => {
     const { detect } = fixture();
     const question = detect();
@@ -180,4 +203,28 @@ test('Accepted submission card is readable without the Description tab', () => {
     document.body.firstElementChild.innerHTML = '<button>Submissions</button><section><span>Accepted</span><span>5/5 Testcases Passed</span><p>14 Oct 2026, 21:12</p></section>';
     assert.equal(detect(), null);
     assert.equal(result(), 'passed');
+});
+
+test('universal coding platforms with CodeMirror 6, compiler labels, and Compile & Test work cleanly', () => {
+    for (const [label, expected] of [['C++ (GCC 13.2)', 'cpp'], ['MySQL', 'sql'], ['TypeScript', 'typescript'], ['Python 3 (PyPy 3)', 'python']]) {
+        const { document, window } = parseHTML(`<html><body>
+            <section data-track-load="description_content">
+                <h1>Two Sum</h1>
+                <p>Given an array of integers nums and an integer target, return indices of the two numbers.</p>
+            </section>
+            <div id="ide">
+                <button aria-haspopup="listbox">${label}</button>
+                <div class="cm-editor"><div class="cm-content"><div class="cm-line">class Solution {}</div></div></div>
+                <button>Compile &amp; Test</button>
+            </div>
+        </body></html>`);
+        window.HTMLElement.prototype.getClientRects = () => [{}];
+        const ctx = vm.createContext({ window, document });
+        vm.runInContext(fs.readFileSync(`${__dirname}/coding-automation.js`, 'utf8'), ctx);
+        const q = window.BrowserAssistantCoding.getQuestion(document);
+        assert.ok(q, label);
+        assert.equal(q.language, expected);
+        assert.equal(q.title, 'Two Sum');
+        assert.match(q.text, /indices of the two numbers/);
+    }
 });

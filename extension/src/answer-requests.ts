@@ -5,17 +5,31 @@
         let message=typeof detail==='string' ? detail : detail?.message || response?.error || 'Answer service did not respond';
         if (Array.isArray(detail)) message=detail.map(item=>item.msg || String(item)).join('; ');
         if (Array.isArray(detail?.errors)) message+=`: ${detail.errors.join(' | ')}`;
+        if (detail?.suggested_answer) {
+            message+=` | Suggested answer (unconfirmed): ${detail.suggested_answer}`;
+            if (detail?.suggested_reasoning) message+=` — ${detail.suggested_reasoning}`;
+        }
         message=String(message).replace(/gsk_[\w]+|sk-[\w-]+/g,'[redacted]').slice(0,900);
         const error=new Error(`${response?.status ? `HTTP ${response.status}: ` : ''}${message}`) as Error & {
             status?: number;
             code?: string;
             retryAfterMs?: number;
+            suggestedAnswer?: string;
+            suggestedReasoning?: string;
         };
         error.status=response?.status;
         error.code=detail?.code;
+        if (detail?.suggested_answer) error.suggestedAnswer=String(detail.suggested_answer);
+        if (detail?.suggested_reasoning) error.suggestedReasoning=String(detail.suggested_reasoning);
         const seconds=detail?.retry_after_seconds;
         if (error.status===429 && Number.isFinite(seconds) && seconds>0) {
             error.retryAfterMs=seconds*1000;
+        } else if ([429,502,503].includes(error.status)) {
+            const match=/try again in (\d+(?:\.\d+)?)s\b/i.exec(message);
+            const hinted=match ? Math.ceil(Number(match[1])) : 0;
+            if (Number.isFinite(hinted) && hinted>0) {
+                error.retryAfterMs=Math.min(hinted,60)*1000;
+            }
         }
         return error;
     }
@@ -25,7 +39,7 @@
         const text=error?.message || '';
         if (/access denied|forbidden|unauthorized|invalid.api.key|not configured|validation|not.support|model.*(?:not found|not exist)|illustration changed|question changed|context invalidated|extension was reloaded|no readable|unparseable/i.test(text)) return false;
         if (error.status) return [408,425,429,500,502,503,504].includes(error.status);
-        return /network|fetch|offline|timed?\s*out|timeout|did not respond|connection|temporar|background script did not respond|message port closed|message channel closed/i.test(text);
+        return /network|fetch|offline|cannot\s+reach|timed?\s*out|timeout|did not respond|connection|temporar|background script did not respond|message port closed|message channel closed/i.test(text);
     }
     async function run({request,active,current,ready,onRetry,sleep}) {
         const attempts=3;

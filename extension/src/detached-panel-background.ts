@@ -104,7 +104,22 @@ function browserAssistantDetachedMessage(request: AssistantMessage, sender: chro
             return {ok: true};
         }
 
-        const tab = await chrome.tabs.get(session.targetTabId).catch(() => null);
+        let tab = await chrome.tabs.get(session.targetTabId).catch(() => null);
+        if (request.action === 'panel:snapshot' && (request as AssistantMessage & {followActive?: boolean}).followActive) {
+            const activeTabs = await chrome.tabs.query({active: true, windowType: 'normal'}).catch(() => []);
+            const activeWebTab = activeTabs.find(item => item.id !== undefined && /^https?:\/\//.test(item.url || ''));
+            if (activeWebTab?.id !== undefined && activeWebTab.id !== session.targetTabId) {
+                const ready = await messagePanelTab(activeWebTab.id, {action: 'assistantPanelPing'}).catch(() => null);
+                if (ready?.ok) {
+                    await releasePanelTab(session);
+                    const nextSession = {windowId: session.windowId, targetTabId: activeWebTab.id, token: crypto.randomUUID()};
+                    await chrome.storage.session.set({[DETACHED_PANEL_KEY]: nextSession});
+                    session.targetTabId = nextSession.targetTabId;
+                    session.token = nextSession.token;
+                    tab = activeWebTab;
+                }
+            }
+        }
         if (!tab) throw Error('The selected tab was closed. Open the toolbar on another web tab to reconnect.');
         if (!/^https?:\/\//.test(tab.url || '')) throw Error('Return to a webpage in the selected tab.');
         if (request.action === 'panel:action' && request.token !== session.token) {

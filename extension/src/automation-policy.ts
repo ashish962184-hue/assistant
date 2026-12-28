@@ -92,38 +92,125 @@
     registerAdapter({
         id: 'semantic-mcq',
         getQuestion(doc) {
-            const visible = (element) => element.getClientRects().length > 0;
+            const visible = (element) => Boolean(element) && element.getClientRects().length > 0;
             const preserveMatrices = (clone) => {
-                for (const math of clone.querySelectorAll('math')) {
-                    const tables = math.querySelectorAll('mtable');
-                    if (tables.length !== 1) continue;
-                    const matrix = tables[0];
-                    const surrounding = math.cloneNode(true);
-                    surrounding.querySelectorAll('mtable,annotation,annotation-xml').forEach(node => node.remove());
-                    if (!/^[\s()[\]{}|‖]*$/.test(surrounding.textContent || '')) continue;
+                const parseMatrixTable = (matrix) => {
                     const rows = [...matrix.children];
-                    if (!rows.length || rows.some(row => !row.matches('mtr'))) continue;
+                    if (!rows.length || rows.some(row => !row.matches('mtr'))) return '';
                     const cells = rows.map(row => [...row.children].map(cell => {
                         if (!cell.matches('mtd')) return '';
+                        const frac = cell.querySelector('mfrac');
+                        if (frac) {
+                            if (frac.children.length === 2 && cell.children.length === 1) {
+                                const num = (frac.children[0].textContent || '').trim().replace(/−/g, '-').replace(/^([+-])\s+/, '$1');
+                                const den = (frac.children[1].textContent || '').trim().replace(/−/g, '-').replace(/^([+-])\s+/, '$1');
+                                if (/^[+-]?\d+(?:\.\d+)?$/.test(num) && /^[+-]?\d+(?:\.\d+)?$/.test(den) && Number(den) !== 0) {
+                                    return `${num}/${den}`;
+                                }
+                            }
+                            return '';
+                        }
                         const value = (cell.textContent || '').trim().replace(/−/g, '-').replace(/^([+-])\s+/, '$1');
-                        return /^[+-]?\d+(?:\.\d+)?$/.test(value) ? value : '';
+                        return /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) ? value : '';
                     }));
-                    if (!cells[0].length || cells.some(row => row.length !== cells[0].length || row.some(value => !value))) continue;
-                    const renderer = math.closest('.katex,mjx-container') || math;
-                    renderer.replaceWith(doc.createTextNode(` ${JSON.stringify(cells).replace(/"/g, '')} `));
+                    if (!cells[0].length || cells.some(row => row.length !== cells[0].length || row.some(value => !value))) return '';
+                    return JSON.stringify(cells).replace(/"/g, '');
+                };
+                const stripVisualSiblings = (math) => {
+                    math.querySelectorAll('annotation,annotation-xml').forEach(node => node.remove());
+                    const katex = math.closest('.katex');
+                    if (katex) katex.querySelectorAll('.katex-html').forEach(node => node.remove());
+                    const mjx = math.closest('mjx-container');
+                    if (mjx) {
+                        for (const child of [...mjx.children]) {
+                            if (child !== math && !child.contains(math)) child.remove();
+                        }
+                    }
+                };
+                for (const math of clone.querySelectorAll('math')) {
+                    const tables = [...math.querySelectorAll('mtable')];
+                    if (!tables.length) {
+                        const tex = math.querySelector('annotation[encoding="application/x-tex"],annotation')?.textContent?.trim();
+                        const renderer = math.closest('.katex,mjx-container') || math;
+                        if (tex) {
+                            renderer.replaceWith(doc.createTextNode(` ${tex} `));
+                        } else {
+                            for (const frac of math.querySelectorAll('mfrac')) {
+                                if (frac.children.length === 2) {
+                                    const num = (frac.children[0].textContent || '').trim();
+                                    const den = (frac.children[1].textContent || '').trim();
+                                    if (num && den) frac.replaceWith(doc.createTextNode(`${num}/${den}`));
+                                }
+                            }
+                            stripVisualSiblings(math);
+                        }
+                        continue;
+                    }
+                    if (tables.length === 1) {
+                        const surrounding = math.cloneNode(true);
+                        surrounding.querySelectorAll('mtable,annotation,annotation-xml').forEach(node => node.remove());
+                        if (/^[\s()[\]{}|‖\u200b-\u200d\u2061-\u2064\ufeff]*$/.test(surrounding.textContent || '')) {
+                            const formatted = parseMatrixTable(tables[0]);
+                            if (!formatted) continue;
+                            const renderer = math.closest('.katex,mjx-container') || math;
+                            renderer.replaceWith(doc.createTextNode(` ${formatted} `));
+                            continue;
+                        }
+                    }
+                    let replaced = false;
+                    for (const table of tables) {
+                        const formatted = parseMatrixTable(table);
+                        if (!formatted) continue;
+                        const parent = table.parentElement;
+                        const target = parent?.matches('mrow') && [...parent.children].every(child =>
+                            child === table || (child.matches('mo') && /^[\s()[\]{}|‖]*$/.test(child.textContent || '')))
+                            ? parent : table;
+                        target.replaceWith(doc.createTextNode(` ${formatted} `));
+                        replaced = true;
+                    }
+                    if (replaced) {
+                        stripVisualSiblings(math);
+                    }
+                }
+            };
+            const stripDynamicNoise = (rootNode) => {
+                rootNode.querySelectorAll('[role="timer"],[class*="SkipButtonContainer"],[class*="TimerText"],[class*="Timer" i],[class*="Countdown" i],[class*="countdown" i],#next-button-container').forEach(node => node.remove());
+                for (const node of [...rootNode.querySelectorAll('*')].reverse()) {
+                    if (node.children.length > 1) continue;
+                    const label = (node.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (/^(?:(?:time(?:\s+(?:left|remaining))?|remaining)\s*:?\s*)?\d{1,2}:\d{2}(?::\d{2})?$/i.test(label)
+                        || /^you can skip after \d+\s+seconds?$/i.test(label)
+                        || /^skip\s*\(\s*\d+\s*s\s*\)$/i.test(label)
+                        || /^(?:auto-?)?(?:saved|saving(?:\.{3}|…)?)$/i.test(label)) {
+                        node.remove();
+                    }
                 }
             };
             const textOf = (element) => {
                 if (!element) return '';
                 const clone = element.cloneNode(true);
                 preserveMatrices(clone);
-                const editors = element.querySelectorAll('.ace_editor,.CodeMirror,.monaco-editor');
-                [...clone.querySelectorAll('.ace_editor,.CodeMirror,.monaco-editor')].forEach((block, index) => {
+                const stripEditorChrome = (rootNode) => {
+                    rootNode.querySelectorAll('.ace_gutter,.ace_scrollbar,.ace_marker-layer,.ace_hidden-cursors,.ace_print-margin-layer,.ace_placeholder,textarea.ace_text-input,[aria-hidden="true"],.line-numbers,.line-numbers-rows,.linenumber,.margin-view-overlays,script,style').forEach(node => node.remove());
+                    rootNode.querySelectorAll('div,span').forEach(node => {
+                        if (!node.children.length && /^(?:n{10,}|X{10,})$/.test((node.textContent || '').trim())) node.remove();
+                    });
+                };
+                const editors = element.querySelectorAll('.ace_editor,.CodeMirror,.monaco-editor,.cm-editor');
+                [...clone.querySelectorAll('.ace_editor,.CodeMirror,.monaco-editor,.cm-editor')].forEach((block, index) => {
                     const source = typeof browserAssistantCachedMcqSnippet === 'function'
                         ? browserAssistantCachedMcqSnippet(editors[index]) : undefined;
-                    if (typeof source === 'string') block.textContent = '\n' + source + '\n';
+                    if (typeof source === 'string') {
+                        block.textContent = '\n' + source + '\n';
+                        return;
+                    }
+                    stripEditorChrome(block);
+                    const lines = [...block.querySelectorAll('.ace_line,.CodeMirror-line,.view-line,.cm-line')]
+                        .map(line => (line.textContent || '').replace(/\s+$/g, ''))
+                        .filter(Boolean);
+                    if (lines.length) block.textContent = '\n' + lines.join('\n') + '\n';
                 });
-                clone.querySelectorAll('.ace_gutter,.line-numbers,.line-numbers-rows,.linenumber,.margin-view-overlays,script,style').forEach(node => node.remove());
+                stripEditorChrome(clone);
                 return (clone.textContent || '').replace(/\s+/g, ' ').trim();
             };
             const optionIdentity = element => {
@@ -131,13 +218,16 @@
                 const clone = element.cloneNode(true);
                 // Full source is checked separately before selection. A viewport
                 // repaint or editor warning must not look like a new option.
-                clone.querySelectorAll('.ace_editor,.CodeMirror,.monaco-editor').forEach(node => {
+                clone.querySelectorAll('.ace_editor,.CodeMirror,.monaco-editor,.cm-editor').forEach(node => {
                     const marker = doc.createElement('span');
                     marker.textContent = ' [code editor] ';
                     node.replaceWith(marker);
                 });
                 return textOf(clone);
             };
+            const cssEscape = value => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+                ? CSS.escape(value)
+                : String(value).replace(/([^\w-])/g, '\\$1');
             const labelledText = (element) => (element?.getAttribute('aria-labelledby') || '')
                 .split(/\s+/).filter(Boolean).map((id) => doc.getElementById(id)).filter(Boolean).map(textOf).join(' ');
             const radioSelector = 'input[type="radio"],[role="radio"]';
@@ -347,14 +437,21 @@
             }
             const radioCandidates = [];
             const choiceSelector = 'input[type="radio"],input[type="checkbox"],[role="radio"],[role="checkbox"]';
-            const codeSelector = 'pre,code,.ace_editor,.CodeMirror,.monaco-editor';
+            const codeSelector = 'pre,code,.ace_editor,.CodeMirror,.monaco-editor,.cm-editor';
             const promptSelector = '#generic-question-wrapper-id,#exam-question-wrapper-id,[data-question-text]';
-            const readable = node => visible(node) && !node.closest('[hidden],[aria-hidden="true"],[inert],#assistant-root')
+            const readable = node => Boolean(node) && visible(node) && !node.closest('[hidden],[aria-hidden="true"],[inert],#assistant-root')
                 && doc.defaultView?.getComputedStyle?.(node)?.visibility !== 'hidden';
             const proseText = node => {
                 if (!readable(node) || node.matches(codeSelector)) return '';
                 const clone = node.cloneNode(true);
+                stripDynamicNoise(clone);
                 clone.querySelectorAll(`${codeSelector},[hidden],[aria-hidden="true"],[inert]`).forEach(child => child.remove());
+                return textOf(clone);
+            };
+            const stableNodeText = node => {
+                if (!node) return '';
+                const clone = node.cloneNode(true);
+                stripDynamicNoise(clone);
                 return textOf(clone);
             };
             for (const group of groups.values()) {
@@ -366,7 +463,7 @@
                 const options = group.map((control, index) => {
                     const input = control.matches('input[type="radio"],input[type="checkbox"]') ? control : control.querySelector('input[type="radio"],input[type="checkbox"]');
                     const label = input?.labels?.[0]
-                        || (input?.id ? doc.querySelector(`[for="${CSS.escape(input.id)}"]`) : null)
+                        || (input?.id ? doc.querySelector(`[for="${cssEscape(input.id)}"]`) : null)
                         || input?.closest('label')
                         || (control.matches('label') ? control : null);
                     const optionControl = label && input ? label : control;
@@ -384,15 +481,21 @@
                 const optionScope = fieldset || radioGroup || group[0].parentElement?.parentElement || container;
                 const heading = [fieldset?.querySelector('legend'), radioGroup?.querySelector('h1,h2,h3,h4,[role="heading"]'),
                     container.querySelector?.('h1,h2,h3,h4,[role="heading"]')].find(node => node && readable(node));
-                const localPrompt = [...optionScope.querySelectorAll('p,h1,h2,h3,h4,[role="heading"],div,span')]
-                    .find(node => readable(node) && !node.matches(choiceSelector) && !node.querySelector(choiceSelector)
-                        && !options.some(option => option.node.contains(node))
-                        && textOf(node).length >= 12 && textOf(node).length <= 1200);
+                const localPrompt = [...optionScope.querySelectorAll('p,h1,h2,h3,h4,[role="heading"],[data-question-text],div,span')]
+                    .find(node => {
+                        if (!readable(node) || node.matches(choiceSelector) || node.querySelector(choiceSelector)
+                            || options.some(option => option.node.contains(node))) return false;
+                        const candidate = textOf(node);
+                        if (/^(?:question\s*\d+|q\.?\s*\d+|options?|choices?|marks?\s*:?\s*\d+|points?\s*:?\s*\d+|score\s*:?\s*\d+|single\s+choice|multiple\s+choice|easy|medium|hard|(?:select|choose)\s+(?:an?|one|the)(?:\s+correct)?\s+(?:option|answer|choice)s?(?:\s+clear\s+response)?|clear\s+response|mark\s+for\s+review|save\s*(?:&|and)\s*next|skip(?:\s+question)?)$/i.test(candidate)) return false;
+                        const minLen = node.matches('h1,h2,h3,h4,[role="heading"],[data-question-text]') ? 4 : 12;
+                        return candidate.length >= minLen && candidate.length <= 6000;
+                    });
                 let nearbyPrompt = '';
                 for (let branch = optionScope; branch && branch !== doc.body && !nearbyPrompt; branch = branch.parentElement) {
                     for (let sibling = branch.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
                         const candidate = proseText(sibling);
-                        if (candidate.length >= 20 && candidate.length <= 1200
+                        const minLen = sibling.matches('h1,h2,h3,h4,[role="heading"],[data-question-text]') ? 4 : 15;
+                        if (candidate.length >= minLen && candidate.length <= 6000
                             && !sibling.matches(choiceSelector) && !sibling.querySelector(choiceSelector)
                             && !options.some(option => option.node === sibling || option.node.contains(sibling))) {
                             nearbyPrompt = candidate;
@@ -400,7 +503,7 @@
                         }
                     }
                 }
-                const text = textOf(heading) || textOf(localPrompt) || labelledText(radioGroup) || labelledText(container)
+                const text = stableNodeText(heading) || proseText(localPrompt) || stableNodeText(localPrompt) || labelledText(radioGroup) || labelledText(container)
                     || radioGroup?.getAttribute('aria-label') || container.getAttribute('aria-label') || nearbyPrompt;
                 if (!text.trim()) continue;
                 // Coding MCQs often render the code separately from the prose
@@ -417,7 +520,7 @@
                     .filter(node => readable(node) && !node.parentElement?.closest(codeSelector)
                         && (!node.closest(promptSelector) || node.closest(promptSelector) === promptRegion));
                 const codeText = node => {
-                    const lines = [...node.querySelectorAll('.ace_line,.view-line,.CodeMirror-line')];
+                    const lines = [...node.querySelectorAll('.ace_line,.view-line,.CodeMirror-line,.cm-line')];
                     if (lines.length) return lines.map(line => line.textContent || '').join('\n');
                     const clone = node.cloneNode(true);
                     clone.querySelectorAll('.ace_gutter,.line-numbers,.linenumber,script,style').forEach(item => item.remove());
@@ -429,20 +532,24 @@
                     // last code block alone is not the question's full context.
                     const clone = promptRegion.cloneNode(true);
                     preserveMatrices(clone);
-                    for (const block of clone.querySelectorAll('pre,.ace_editor,.CodeMirror,.monaco-editor')) {
+                    for (const block of clone.querySelectorAll('pre,.ace_editor,.CodeMirror,.monaco-editor,.cm-editor')) {
                         const plain = doc.createElement('pre');
                         plain.textContent = '\n' + codeText(block) + '\n';
                         block.replaceWith(plain);
                     }
                     clone.querySelectorAll('button,input,textarea,script,style,.ace_gutter').forEach(node => node.remove());
+                    stripDynamicNoise(clone);
                     questionText = (clone.textContent || '').trim();
                 } else {
                     questionText = [text.trim(), ...snippets.map(codeText)].join('\n');
                 }
                 questionText = questionText.slice(0, 12000);
-                const identityRegion = promptRegion?.cloneNode(true);
-                identityRegion?.querySelectorAll('pre,code,.ace_editor,.CodeMirror,.monaco-editor,button,input,textarea,script,style').forEach(node => node.remove());
-                const identityText = identityRegion ? textOf(identityRegion) : text.trim();
+                const identityRegion = (promptRegion || heading || localPrompt)?.cloneNode(true);
+                if (identityRegion) {
+                    stripDynamicNoise(identityRegion);
+                    identityRegion.querySelectorAll('pre,code,.ace_editor,.CodeMirror,.monaco-editor,.cm-editor,button,input,textarea,script,style').forEach(node => node.remove());
+                }
+                const identityText = (identityRegion ? textOf(identityRegion) : '') || text.trim();
                 radioCandidates.push({
                     text: questionText, identityText: identityText || text.trim(), options, visualRegion: sourceRegion,
                     selectionType: group[0].matches('input[type="checkbox"],[role="checkbox"]') ? 'multiple' : 'single',
@@ -466,24 +573,29 @@
             // radios. Require a consecutive sibling group and an explicit
             // question region so palette numbers/navigation are never options.
             const cardGroups = new Map();
+            const badgeLetter = node => {
+                const match = textOf(node).match(/^(?:\(([A-H])\)|([A-H])[.)]?)$/);
+                return match ? (match[1] || match[2]) : null;
+            };
             for (const badge of doc.querySelectorAll('span,div,b,strong')) {
-                if (!visible(badge) || badge.children.length || !/^[A-H]$/.test(textOf(badge))) continue;
+                const letter = visible(badge) && !badge.children.length ? badgeLetter(badge) : null;
+                if (!letter) continue;
                 const card = badge.parentElement;
                 if (!card || !visible(card) || card.closest('#assistant-root,nav,aside')
-                    || card.querySelector('input') || textOf(card).length <= 1) continue;
+                    || card.querySelector('input') || textOf(card).length <= textOf(badge).length) continue;
                 const group = card.parentElement;
                 if (!cardGroups.has(group)) cardGroups.set(group, []);
-                cardGroups.get(group).push({ badge, card });
+                cardGroups.get(group).push({ badge, letter, card });
             }
             const candidates = [];
             for (const [group, cards] of cardGroups) {
                 if (cards.length < 2 || cards.length > 8
-                    || !cards.every(({ badge }, index) => textOf(badge) === String.fromCharCode(65 + index))) continue;
+                    || !cards.every(({ letter }, index) => letter === String.fromCharCode(65 + index))) continue;
                 const region = group.closest('main,article,section,[data-question]') || group.parentElement;
-                const heading = region?.querySelector('[data-question-text],h1,h2,h3,[role="heading"]');
+                const heading = region?.querySelector('[data-question-text],h1,h2,h3,h4,[role="heading"]');
                 const preceding = cards[0].card.previousElementSibling || group.previousElementSibling;
-                const prompt = textOf(heading) || textOf(preceding);
-                if (prompt.length < 10 || prompt.length > 2000) continue;
+                const prompt = stableNodeText(heading) || stableNodeText(preceding);
+                if (prompt.length < 4 || prompt.length > 6000) continue;
                 candidates.push({ text: prompt, selectionType: 'single', container: group, visualRegion: region,
                     options: cards.map(({ badge, card }, index) => {
                         const copy = card.cloneNode(true);
@@ -516,25 +628,61 @@
             }
             if (candidates.length === 1 && candidates[0].options.every(option => option.text)) return candidates[0];
             // Short-answer practice questions have no option controls.
-            const fields = [...doc.querySelectorAll('textarea:not(:disabled):not([readonly]),input[type="text"]:not(:disabled):not([readonly]),input[type="number"]:not(:disabled):not([readonly])')]
-                .filter(field => visible(field) && /answer/i.test(`${field.getAttribute('placeholder') || ''} ${field.getAttribute('aria-label') || ''}`)
-                    && !field.closest('.monaco-editor,.ace_editor,.CodeMirror'));
+            const fields = [...doc.querySelectorAll('textarea:not(:disabled):not([readonly]),input[type="text"]:not(:disabled):not([readonly]),input[type="number"]:not(:disabled):not([readonly]),input:not([type]):not(:disabled):not([readonly])')]
+                .filter(field => {
+                    if (!visible(field) || field.closest('#assistant-root,.monaco-editor,.ace_editor,.CodeMirror,.cm-editor')) return false;
+                    const labelText = field.id ? textOf(doc.querySelector(`label[for="${cssEscape(field.id)}"]`)) : '';
+                    const hints = `${field.getAttribute('placeholder') || ''} ${field.getAttribute('aria-label') || ''} ${field.getAttribute('name') || ''} ${labelText}`;
+                    if (/search|email|password|username|user.?name|phone|mobile|first.?name|last.?name|comment|coupon/i.test(hints)) return false;
+                    return /\b(?:answer|response|your\s+answer|value|result|output|solution)\b/i.test(hints);
+                });
             if (fields.length === 1) {
                 const input = fields[0];
                 for (let region = input.parentElement; region && region !== doc.body; region = region.parentElement) {
                     const submits = [...region.querySelectorAll('button,[role="button"],input[type="submit"]')]
-                        .filter(button => visible(button) && /^submit(?: answer)?$/i.test(textOf(button) || button.getAttribute('value') || button.getAttribute('aria-label') || ''));
+                        .filter(button => visible(button) && /^(?:submit(?:\s+answer)?|check(?:\s+answer)?|verify(?:\s+answer)?|save\s*&\s*(?:next|continue))$/i.test(textOf(button) || button.getAttribute('value') || button.getAttribute('aria-label') || ''));
                     const submit = submits.length === 1 ? submits[0] : null;
                     if (!submit) continue;
                     // CCBP's question body is separate from its changing skip
                     // countdown and feedback. Only the body identifies a question.
-                    const promptRegion = region.querySelector('#generic-question-wrapper-id');
+                    const promptRegion = region.querySelector('#generic-question-wrapper-id,#exam-question-wrapper-id,[data-question-text]');
                     const clone = (promptRegion || region).cloneNode(true);
-                    clone.querySelectorAll('textarea,input,button,[role="button"],script,style,[role="timer"],[class*="SkipButtonContainer"],[class*="TimerText"],#next-button-container').forEach(node => node.remove());
-                    const prompt = textOf(clone);
-                    if (prompt.length >= 15 && prompt.length <= 7000) return {
-                        type: 'short-answer', text: prompt, options: [], input, submit, container: region, form: input.closest('form'),
+                    clone.querySelectorAll('textarea,input,button,[role="button"],script,style').forEach(node => node.remove());
+                    stripDynamicNoise(clone);
+                    const structuredPromptText = node => {
+                        const copy = node.cloneNode(true);
+                        preserveMatrices(copy);
+                        copy.querySelectorAll('.ace_editor,.CodeMirror,.monaco-editor,.cm-editor').forEach(block => {
+                            const lines = [...block.querySelectorAll('.ace_line,.CodeMirror-line,.view-line,.cm-line')]
+                                .map(line => (line.textContent || '').replace(/\s+$/g, ''))
+                                .filter(Boolean);
+                            block.textContent = lines.length ? '\n' + lines.join('\n') + '\n' : textOf(block);
+                        });
+                        copy.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+                        copy.querySelectorAll('pre,p,li,tr,h1,h2,h3,h4,h5,h6').forEach(el => {
+                            el.prepend('\n');
+                            el.append('\n');
+                        });
+                        // Preserve horizontal alignment in ASCII tree blocks (lines with /, \, or spaced numeric levels).
+                        const lines = (copy.textContent || '').replace(/\r\n?/g, '\n').split('\n');
+                        return lines
+                            .map(line => /[/\\]/.test(line) || /^\s*(?:-?\d+|[/\\|])(?:\s+(?:-?\d+|[/\\|]))*\s*$/.test(line)
+                                ? line.replace(/\s+$/g, '')
+                                : line.replace(/\s+/g, ' ').trim())
+                            .filter((line, idx, arr) => line || (idx > 0 && arr[idx - 1]))
+                            .join('\n')
+                            .trim();
                     };
+                    const prompt = structuredPromptText(clone) || textOf(clone);
+                    if (prompt.length >= 15 && prompt.length <= 7000) {
+                        const identityClone = clone.cloneNode(true);
+                        identityClone.querySelectorAll('.ace_editor,.CodeMirror,.monaco-editor,.cm-editor').forEach(node => node.remove());
+                        const identityText = structuredPromptText(identityClone) || textOf(identityClone) || prompt;
+                        return {
+                            type: 'short-answer', text: prompt, identityText, options: [], input, submit,
+                            container: region, visualRegion: promptRegion || region, form: input.closest('form'),
+                        };
+                    }
                     // The answer/actions wrapper may be separate from the prompt.
                     // Keep walking until their common question container is found.
                 }
@@ -558,7 +706,7 @@
             if (explicitSubmits.length) return explicitSubmits.length === 1 ? explicitSubmits[0] : null;
             const namedSubmit = [...(_doc.querySelectorAll('button:not(:disabled),[role="button"]:not([aria-disabled="true"])'))]
                 .filter(enabled)
-                .filter((button) => /^(submit|check answer|submit answer|verify answer|save\s*&\s*next|save and next)$/i.test((button.innerText || button.textContent || button.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()));
+                .filter((button) => /^(submit|check|check answer|submit answer|verify|verify answer|save\s*&\s*next|save and next|save\s*&\s*continue|save and continue)$/i.test((button.innerText || button.textContent || button.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()));
             const local = namedSubmit.filter(button => scope?.contains(button));
             return local.length === 1 ? local[0] : local.length ? null : namedSubmit.length === 1 ? namedSubmit[0] : null;
         },
@@ -758,7 +906,7 @@
         },
         getNextCoursePractice(doc, currentTitle) {
             const textOf = (element) => (element?.innerText || element?.textContent || '').replace(/\s+/g, ' ').trim();
-            const visible = (element) => element.getClientRects().length > 0;
+            const visible = (element) => Boolean(element) && element.getClientRects().length > 0;
             const candidates = [...doc.querySelectorAll('body *')]
                 .filter((element) => visible(element) && /^MCQ\s+Practice\s*\|/i.test(textOf(element)))
                 .filter((element) => ![...element.children].some((child) => /^MCQ\s+Practice\s*\|/i.test(textOf(child))));
@@ -769,9 +917,18 @@
         },
         getStartPractice(doc) {
             const actions = [...doc.querySelectorAll('a[href],button:not(:disabled),[role="button"]:not([aria-disabled="true"])')]
-                .filter((element) => element.getClientRects().length > 0);
-            const start = actions.filter((element) => /^start practice$/i.test((element.innerText || element.getAttribute('aria-label') || '').trim()));
-            return start.length === 1 ? start[0] : null;
+                .filter((element) => element.getClientRects().length > 0 && !element.closest('#assistant-root'));
+            const label = (element) => (element.innerText || element.textContent || element.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+            const start = actions.filter((element) => /^start practice$/i.test(label(element)));
+            if (start.length === 1) return start[0];
+            const hasInstructions = [...doc.querySelectorAll('h1,h2,h3,h4,p,div,span')].some(node =>
+                node.getClientRects().length > 0 && !node.closest('#assistant-root') && !node.children.length
+                && /^instructions\s*:?$/i.test(label(node)));
+            if (hasInstructions) {
+                const resume = actions.filter((element) => /^resume(?:\s+practice)?(?:\s*[›»>→])?$/i.test(label(element)));
+                if (resume.length === 1) return resume[0];
+            }
+            return null;
         },
         // The course sidebar and instructions contain words such as
         // "completed", so whole-page text is not a reliable completion

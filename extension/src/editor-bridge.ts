@@ -48,6 +48,31 @@ function browserAssistantEditor(operation: string, selector: string, expected: s
             const editor = node.CodeMirror;
             if (!editor || editor.getOption('readOnly')) throw new Error('CodeMirror is unavailable or read-only.');
             read = () => editor.getValue(); write = code => editor.setValue(code);
+        } else if (node.matches('.cm-editor')) {
+            const content = node.querySelector<HTMLElement>('.cm-content');
+            const view = (node as any).cmView?.view || (content as any)?.cmView?.view;
+            if (view?.state?.doc) {
+                if (content?.getAttribute('contenteditable') === 'false' || view.state.facet?.toString?.() === 'readOnly') {
+                    // Check explicit contenteditable attribute when CodeMirror 6 sets editable=false.
+                }
+                if (content && content.getAttribute('contenteditable') === 'false') throw new Error('CodeMirror editor is read-only.');
+                read = () => view.state.doc.toString();
+                write = code => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: code } });
+            } else {
+                if (!content || content.getAttribute('contenteditable') === 'false') throw new Error('CodeMirror 6 editor is unavailable or read-only.');
+                read = () => [...node.querySelectorAll('.cm-line')].map(line => line.textContent || '').join('\n');
+                write = code => {
+                    content.focus();
+                    const selection = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNodeContents(content);
+                    selection?.removeAllRanges();
+                    selection?.addRange(range);
+                    const data = new DataTransfer();
+                    data.setData('text/plain', code);
+                    content.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true, composed: true }));
+                };
+            }
         } else {
             if (node.disabled || node.readOnly) throw new Error('Code editor is read-only.');
             read = () => node.value;
@@ -68,7 +93,7 @@ function browserAssistantEditor(operation: string, selector: string, expected: s
 
 // Run the IDE's normal paste and autosave flow. The terminal only verifies and
 // grades the saved file; generated source is never passed to the shell.
-async function browserAssistantOnlineIde(action: string, workspace: string, questionId: string, token: string, source: string) {
+async function browserAssistantOnlineIde(action: string, workspace: string, questionId: string, token: string, source: string, replace = false) {
     if (location.origin !== 'https://ide.ccbp.in' || location.pathname.replace(/\/$/, '') !== `/playground/${workspace}`) return null;
     const visible = node => node.getClientRects().length > 0;
     const inputs = [...document.querySelectorAll('.xterm-helper-textarea[aria-label="Terminal input"]')].filter(visible);
@@ -88,95 +113,276 @@ async function browserAssistantOnlineIde(action: string, workspace: string, ques
     if (action === 'onlineIdeStatus') {
         if (previous?.token !== token) return {ok:false,error:'The IDE reloaded or its run could not be identified.'};
         const lines = rows();
-        const result = lines.find(line=>line.startsWith(`${finishMarker}:`));
-        if (!result) return {ok:true,done:false};
-        const index = lines.findLastIndex(line=>line.includes('Open Submission URL'));
-        const report = index >= 0 && reports(lines.slice(index)).find(id=>!previous.reports.includes(id));
-        const passed = result === `${finishMarker}:0` && Boolean(report) && index > 0
-            && lines.slice(Math.max(0,index-3),index).includes('All test cases passed');
-        return {ok:true,done:true,passed,submitted:Boolean(report),saveUnconfirmed:lines.includes(saveMarker),url:report ? reportPrefix + report : null};
+        const endIdx = lines.findLastIndex(line => line.startsWith(`${finishMarker}:`));
+        if (endIdx < 0) return {ok:true,done:false};
+        const result = lines[endIdx];
+        const cmdIdx = lines.findLastIndex((line, i) => i < endIdx && line.includes(`#BA_COMMAND_${token}`));
+        const rawSlice = endIdx > 0 ? lines.slice(Math.max(0, cmdIdx >= 0 ? cmdIdx + 1 : endIdx - 40), endIdx) : [];
+        const report = reports(rawSlice).find(id => !previous.reports.includes(id)) || null;
+        const outputJoined = rawSlice.join(' ');
+        const passed = result === `${finishMarker}:0` && Boolean(report) && /all\s+test\s*cases\s+passed/i.test(outputJoined);
+        const feedback = passed ? '' : rawSlice.filter(line => !line.includes(saveMarker) && !line.includes(finishMarker)).slice(-60).join('\n');
+        const currentModel = window.monaco?.editor?.getEditors?.().find(instance => {
+            const dom = instance.getDomNode?.();
+            return dom && visible(dom);
+        })?.getModel();
+        const currentCode = typeof currentModel?.getValue === 'function' ? currentModel.getValue() : '';
+        return {ok:true,done:true,passed,submitted:Boolean(report),saveUnconfirmed:lines.includes(saveMarker),url:report ? reportPrefix + report : null,feedback,currentCode};
     }
     if (previous?.token === token) return {ok:false,error:'This IDE run was already started. Check the terminal.'};
-    if (document.visibilityState !== 'visible') return {ok:false,error:'Keep the matching IDE tab active to submit.'};
+    if (document.visibilityState !== 'visible') return {ok:false,retry:true,error:'Waiting for the matching IDE tab to become active.'};
     const before = rows();
-    const prompt = before.at(-1)?.match(/^nxtwave@([a-z0-9]+):~\/nodejs\/coding-practices\/([a-z0-9_-]+)\$$/i);
+    const prompt = before.at(-1)?.match(/^nxtwave@([a-z0-9_-]+):~(?:\/(?:[^:\s]+\/)*([a-z0-9._-]+))?\s*\$$/i);
     if (!prompt || prompt[1] !== workspace) return {ok:false,retry:true,error:'Waiting for the correct workspace shell prompt.'};
     if (reports(before).length && before.includes('All test cases passed')) return {ok:true,alreadyPassed:true};
-    const findFile = () => [...document.querySelectorAll<HTMLElement>('div[title="app.js"]')].filter(visible);
-    let files = findFile();
-    if (!files.length) {
-        const folders = [...document.querySelectorAll<HTMLElement>('div[title=""] span')]
-            .filter(node=>visible(node) && node.textContent.trim() === prompt[2]);
-        if (folders.length === 1) {
-            folders[0].click();
-            await new Promise(resolve=>setTimeout(resolve,150));
-            files = findFile();
+    const entryNames = ['app.js', 'server.js', 'index.js', 'main.js'];
+    const baseNameOf = (raw: string) => raw.split(/[/\\]/).pop()?.split(',')[0]?.trim() || '';
+    const relPathFrom = (node: HTMLElement | null, fallbackName: string) => {
+        const title = node?.getAttribute('title')?.trim() || '';
+        const normalized = title.replace(/\\/g, '/');
+        if (prompt[2]) {
+            const marker = `/${prompt[2]}/`;
+            const idx = normalized.indexOf(marker);
+            if (idx >= 0) {
+                const rel = normalized.slice(idx + marker.length);
+                if (/^[a-z0-9._-]+(?:\/[a-z0-9._-]+)*\.js$/i.test(rel)) return rel;
+            }
         }
-    }
-    if (files.length !== 1) return {ok:false,retry:true,error:'Waiting for the workspace app.js file in Explorer.'};
-    files[0].click();
-    await new Promise(resolve=>setTimeout(resolve,200));
-    const findEditor = () => {
+        return fallbackName;
+    };
+    const uriMatchesEntry = (uri: string, targetPath: string) => {
+        if (!uri || !uri.startsWith('file:')) return false;
+        const cleanTarget = targetPath.replace(/^\/+/, '');
+        return prompt[2]
+            ? uri.endsWith(`/${prompt[2]}/${cleanTarget}`) || (cleanTarget.includes('/') && uri.endsWith(`/${cleanTarget}`))
+            : uri.endsWith(`/${cleanTarget}`);
+    };
+    const findEditor = (targetPath: string) => {
         const editors = [...document.querySelectorAll('.monaco-editor[data-uri]')].filter(visible);
         const node = editors.length === 1 && editors[0];
         const uri = node && node.getAttribute('data-uri');
-        return uri && uri.startsWith('file:') && uri.endsWith(`/${prompt[2]}/app.js`) ? node : null;
+        return uriMatchesEntry(uri, targetPath) ? node : null;
     };
-    const editor = findEditor();
-    if (!editor) {
-        return {ok:false,retry:true,error:'Waiting for the app.js editor.'};
+    const findFilesForName = (name: string) => {
+        const direct = [...document.querySelectorAll<HTMLElement>(`div[title="${name}"],div[title$="/${name}"],[role="treeitem"][aria-label="${name}"]`)].filter(visible);
+        if (direct.length) return direct;
+        const jsTitleNodes = [...document.querySelectorAll<HTMLElement>('div[title$=".js"]')]
+            .filter(node => visible(node) && baseNameOf(node.getAttribute('title') || '') === name);
+        if (jsTitleNodes.length) return jsTitleNodes;
+        return [...document.querySelectorAll<HTMLElement>('[role="treeitem"],a.label-name')].filter(node => {
+            if (!visible(node)) return false;
+            const aria = baseNameOf(node.getAttribute('aria-label') || '');
+            if (aria === name) return true;
+            const label = node.querySelector?.('.label-name')?.textContent?.trim() || (node.matches('a.label-name') ? node.textContent?.trim() : '');
+            return label === name;
+        });
+    };
+    let entryName = '';
+    let entryRelPath = '';
+    let editor: Element | null = null;
+    for (const candidate of entryNames) {
+        const openEditor = findEditor(candidate);
+        if (openEditor) {
+            entryName = candidate;
+            entryRelPath = candidate;
+            editor = openEditor;
+            break;
+        }
     }
+    if (!editor) {
+        let matchedFiles: HTMLElement[] = [];
+        const matchEntry = () => {
+            for (const candidate of entryNames) {
+                const found = findFilesForName(candidate);
+                if (found.length === 1) {
+                    entryName = candidate;
+                    matchedFiles = found;
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (!matchEntry()) {
+            const folderNodes = [...document.querySelectorAll<HTMLElement>('div[title=""] span,[role="treeitem"][aria-expanded="false"] span,[role="treeitem"][aria-expanded="false"] .label-name,[role="treeitem"][aria-expanded="false"]')].filter(visible);
+            const targetFolder = prompt[2]
+                ? folderNodes.find(node => node.textContent?.trim() === prompt[2])
+                : folderNodes.find(node => {
+                    const label = (node.getAttribute('aria-label') || node.textContent || '').trim();
+                    return label && !/^(?:node_modules|\.git)$/i.test(label);
+                });
+            if (targetFolder) {
+                targetFolder.click();
+                await new Promise(resolve => setTimeout(resolve, 200));
+                matchEntry();
+            }
+        }
+        if (matchedFiles.length !== 1) {
+            const otherJs = [...document.querySelectorAll<HTMLElement>('div[title$=".js"],[role="treeitem"][aria-label*=".js"]')].filter(visible);
+            const hasUnknownJs = otherJs.some(node => {
+                const base = baseNameOf(node.getAttribute('title') || node.getAttribute('aria-label') || '');
+                return base.endsWith('.js') && !entryNames.includes(base);
+            });
+            if (hasUnknownJs || otherJs.length) {
+                return {ok:false,error:'This workspace uses another entry file instead of app.js; review the Explorer files and copy the generated solution manually.'};
+            }
+            return {ok:false,retry:true,error:'Waiting for the workspace entry file in Explorer.'};
+        }
+        entryRelPath = relPathFrom(matchedFiles[0], entryName);
+        if (!/^[a-z0-9._-]+(?:\/[a-z0-9._-]+)*\.js$/i.test(entryRelPath)) entryRelPath = entryName;
+        matchedFiles[0].click();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        editor = findEditor(entryRelPath) || findEditor(entryName);
+    }
+    if (!editor) {
+        return {ok:false,retry:true,error:`Waiting for the ${entryName || 'entry file'} editor.`};
+    }
+    const targetFile = entryRelPath || entryName || 'app.js';
     const editorInput = editor.querySelector<HTMLTextAreaElement>('textarea.inputarea');
     const renderedCode = editor.querySelector('.view-lines');
-    if (!editorInput || !renderedCode?.querySelector('.view-line')) return {ok:false,retry:true,error:'Waiting for the app.js editor input.'};
+    if (!editorInput || !renderedCode?.querySelector('.view-line')) return {ok:false,retry:true,error:`Waiting for the ${targetFile} editor input.`};
     const model = window.monaco?.editor?.getEditors?.().find(instance => instance.getDomNode() === editor)?.getModel();
+    const normalizeViewText = (value: string) => value.replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').trim();
     const isEmpty = () => {
         if (model) return model.getValue() === '';
-        // The portal bundles Monaco without a global editor API. Require the
-        // visible first and only row to be blank; never select or replace text.
+        // When global monaco API is unavailable, require the visible first and only row to be blank.
         const lineNumbers = editor.querySelectorAll('.margin-view-overlays .line-numbers');
         return lineNumbers.length === 1 && lineNumbers[0].textContent.trim() === '1'
-            && renderedCode.querySelectorAll('.view-line').length === 1 && !renderedCode.textContent.trim();
+            && renderedCode.querySelectorAll('.view-line').length === 1 && !normalizeViewText(renderedCode.textContent || '');
     };
-    if (!isEmpty()) return {ok:false,error:'app.js is not empty or its contents could not be checked. Review the code in the editor.'};
+    if (!replace && !isEmpty()) return {ok:false,error:`${targetFile} is not empty or its contents could not be checked. Review the code in the editor.`};
     const code = source.replace(/\r\n?/g, '\n');
     const bytes = new TextEncoder().encode(code);
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
-    if (document.visibilityState !== 'visible' || findEditor() !== editor || !isEmpty()) {
-        return {ok:false,error:'The app.js editor changed before pasting.'};
+    const currentEditor = () => findEditor(targetFile) || findEditor(entryName);
+    if (document.visibilityState !== 'visible' || currentEditor() !== editor || (!replace && !isEmpty())) {
+        return {ok:false,error:`The ${targetFile} editor changed before pasting.`};
     }
-    editorInput.focus();
-    if (document.activeElement !== editorInput || editorInput.readOnly || editorInput.disabled) {
-        return {ok:false,error:'The app.js editor is not available for editing.'};
+    const existingText = model ? model.getValue() : '';
+    let terminalBefore = before;
+    let pastedViaModel = false;
+    if (model && replace && typeof model.setValue === 'function') {
+        model.setValue(code);
+        pastedViaModel = model.getValue() === code;
     }
-    const pasteData = new DataTransfer();
-    pasteData.setData('text/plain', code);
-    editorInput.dispatchEvent(new ClipboardEvent('paste', {clipboardData:pasteData,bubbles:true,cancelable:true,composed:true}));
-    const pasteDeadline = Date.now() + 1500;
-    const didPaste = () => model ? model.getValue() === code : Boolean(renderedCode.textContent.trim());
-    while (!didPaste() && Date.now() < pasteDeadline && document.activeElement === editorInput && findEditor() === editor) {
-        await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    if (!didPaste() || findEditor() !== editor || document.activeElement !== editorInput || document.visibilityState !== 'visible') {
-        return {ok:false,error:'The IDE did not confirm the paste into app.js. Check the editor before trying again.'};
+    if (!pastedViaModel) {
+        editorInput.focus();
+        if (document.activeElement !== editorInput || editorInput.readOnly || editorInput.disabled) {
+            return {ok:false,error:`The ${targetFile} editor is not available for editing.`};
+        }
+        if (replace && !isEmpty()) {
+            const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || '');
+            const selectAllInit = {
+                key: 'a',
+                code: 'KeyA',
+                keyCode: 65,
+                which: 65,
+                ctrlKey: !isMac,
+                metaKey: isMac,
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+            };
+            editorInput.dispatchEvent(new KeyboardEvent('keydown', selectAllInit));
+            editorInput.dispatchEvent(new KeyboardEvent('keyup', selectAllInit));
+            const clearDeadline = Date.now() + 250;
+            while (!isEmpty() && Date.now() < clearDeadline) {
+                await new Promise(resolve => setTimeout(resolve, 40));
+            }
+            if (!isEmpty()) {
+                const backspaceInit = {
+                    key: 'Backspace',
+                    code: 'Backspace',
+                    keyCode: 8,
+                    which: 8,
+                    bubbles: true,
+                    cancelable: true,
+                    composed: true,
+                };
+                editorInput.dispatchEvent(new KeyboardEvent('keydown', backspaceInit));
+                editorInput.dispatchEvent(new KeyboardEvent('keyup', backspaceInit));
+                const backspaceDeadline = Date.now() + 250;
+                while (!isEmpty() && Date.now() < backspaceDeadline) {
+                    await new Promise(resolve => setTimeout(resolve, 40));
+                }
+            }
+            if (!isEmpty()) {
+                const activeTab = [...document.querySelectorAll('.tab.active,.monaco-workbench .tab.active')].find(visible);
+                const isDirtyTab = Boolean(activeTab?.classList?.contains('dirty') || editor.closest?.('.editor-instance')?.querySelector?.('.tab.active.dirty'));
+                if (isDirtyTab) {
+                    return {ok:false,error:`Clear unsaved edits in ${targetFile} before replacing it.`};
+                }
+                const clearMarker = `BA_CLEAR_${token}`;
+                const clearCommand = `: > ${targetFile} #${clearMarker}`;
+                input.focus();
+                if (document.activeElement === input) {
+                    const clearData = new DataTransfer();
+                    clearData.setData('text/plain', clearCommand);
+                    input.dispatchEvent(new ClipboardEvent('paste', {clipboardData:clearData,bubbles:true,cancelable:true}));
+                    const echoDeadline = Date.now() + 1500;
+                    while (Date.now() < echoDeadline && document.activeElement === input && document.visibilityState === 'visible') {
+                        if (rows().join('').endsWith(`#${clearMarker}`)) {
+                            input.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));
+                            break;
+                        }
+                        await new Promise(resolve => setTimeout(resolve, 40));
+                    }
+                    const wipeDeadline = Date.now() + 2000;
+                    while (Date.now() < wipeDeadline && document.visibilityState === 'visible') {
+                        const latestRows = rows();
+                        const clearedPrompt = latestRows.at(-1)?.match(/^nxtwave@([a-z0-9_-]+):~(?:\/(?:[^:\s]+\/)*([a-z0-9._-]+))?\s*\$$/i);
+                        if (clearedPrompt && clearedPrompt[1] === workspace && !latestRows.at(-1)?.includes(clearMarker) && isEmpty()) {
+                            terminalBefore = latestRows;
+                            break;
+                        }
+                        await new Promise(resolve => setTimeout(resolve, 50));
+                    }
+                }
+                editorInput.focus();
+                if (document.activeElement !== editorInput || !isEmpty()) {
+                    return {ok:false,error:`Could not clear existing code in ${targetFile} before replacing it.`};
+                }
+            }
+        }
+        const pasteData = new DataTransfer();
+        pasteData.setData('text/plain', code);
+        editorInput.dispatchEvent(new ClipboardEvent('paste', {clipboardData:pasteData,bubbles:true,cancelable:true,composed:true}));
+        const pasteDeadline = Date.now() + 1500;
+        const codeLines = code.split('\n').map(line => line.replace(/[ \t]+/g, ' ').trim()).filter(Boolean);
+        const significantLines = codeLines.filter(line => line.length >= 6);
+        const matchPool = significantLines.length ? significantLines : codeLines;
+        const candidateLines = [...new Set([...matchPool.slice(0, 4), ...matchPool.slice(-6)])];
+        const didPaste = () => {
+            if (model) return model.getValue() === code;
+            const renderedText = normalizeViewText(renderedCode.textContent || '');
+            if (!renderedText) return false;
+            if (!replace) return true;
+            return !candidateLines.length || candidateLines.some(line => renderedText.includes(line));
+        };
+        while (!didPaste() && Date.now() < pasteDeadline && document.activeElement === editorInput && currentEditor() === editor) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        if (!didPaste() || currentEditor() !== editor || document.activeElement !== editorInput || document.visibilityState !== 'visible') {
+            if (model && replace && typeof model.setValue === 'function' && model.getValue() !== existingText && model.getValue() !== code) model.setValue(existingText);
+            return {ok:false,error:`The IDE did not confirm the paste into ${targetFile}. Check the editor before trying again.`};
+        }
     }
     // Check exact saved bytes before grading; allow time for the IDE's autosave.
     // All interpolated values have restricted alphabets.
-    const saved = `printf '%s  app.js\\n' '${digest}' | sha256sum --check --status`;
+    const saved = `printf '%s  ${targetFile}\\n' '${digest}' | sha256sum --check --status`;
     const echoMarker = `BA_COMMAND_${token}`;
-    const command = `( for ba_try in 1 2 3 4 5 6 7 8 9 10; do ${saved} && break; sleep 0.5; done; if ${saved}; then node --check app.js && ccbp submit ${workspace}; else printf '%s\\n' ${saveMarker}; false; fi ); printf '\\n${finishMarker}:%s\\n' "$?" #${echoMarker}`;
-    if (rows().at(-1) !== before.at(-1)) return {ok:false,error:'Code is in app.js, but the IDE terminal changed before grading.'};
+    const command = `( for ba_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do ${saved} && break; sleep 0.5; done; if ${saved}; then node --check ${targetFile} && ccbp submit ${workspace}; else printf '%s\\n' ${saveMarker}; false; fi ); printf '\\n${finishMarker}:%s\\n' "$?" #${echoMarker}`;
+    if (rows().at(-1) !== terminalBefore.at(-1)) return {ok:false,error:`Code is in ${targetFile}, but the IDE terminal changed before grading.`};
     input.focus();
     if (document.activeElement !== input) return {ok:false,error:'The IDE terminal could not be focused.'};
     const data = new DataTransfer();
     data.setData('text/plain',command);
-    window[key] = {token,reports:reports(before)};
+    window[key] = {token,reports:reports(terminalBefore)};
     input.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
     const deadline = Date.now() + 2500;
     while (Date.now() < deadline && document.activeElement === input && document.visibilityState === 'visible') {
         if (rows().join('').endsWith(`#${echoMarker}`)) {
             input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));
-            return {ok:true,started:true};
+            return {ok:true,started:true,entryFile:targetFile};
         }
         await new Promise(resolve=>setTimeout(resolve,50));
     }

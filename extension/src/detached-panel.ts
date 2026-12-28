@@ -3,11 +3,13 @@
     const shell = document.getElementById('assistant-root');
     const status = document.getElementById('detached-status');
     const countdown = document.getElementById('detached-countdown');
+    const followTabCheckbox = document.getElementById('detached-follow-tab') as HTMLInputElement | null;
+    const stealthButton = document.getElementById('detached-stealth');
     const returnButton = document.getElementById('detached-return');
     const tags = new Set(['DIV','SPAN','P','SMALL','STRONG','DL','DT','DD','H3','H4','SECTION','BUTTON','SVG','PATH',
-        'PRE','CODE','DETAILS','SUMMARY','KBD','TEXTAREA','LABEL','SELECT','OPTION','BR']);
+        'PRE','CODE','DETAILS','SUMMARY','KBD','INPUT','TEXTAREA','LABEL','SELECT','OPTION','BR']);
     const attributes = new Set(['id','class','type','role','title','tabindex','disabled','hidden','open','selected',
-        'placeholder','rows','value','viewBox','d','data-panel-control','data-state','data-info','data-countdown']);
+        'placeholder','rows','maxlength','value','viewBox','d','data-panel-control','data-state','data-info','data-countdown']);
     let token = '';
     let lastHtml: string;
     let requesting = false;
@@ -66,7 +68,8 @@
         if (requesting) return;
         requesting = true;
         try {
-            const result = await chrome.runtime.sendMessage({action: 'panel:snapshot'});
+            const followActive = Boolean(followTabCheckbox?.checked);
+            const result = await chrome.runtime.sendMessage({action: 'panel:snapshot', followActive});
             if (!result?.ok) throw Error(result?.error || 'The selected tab did not respond.');
             token = result.token;
             const label = result.title + (result.active ? '' : ' · Select this tab in Chrome for Vision Scan.');
@@ -102,6 +105,13 @@
             if (response?.error) status.textContent = response.error;
         } catch (error) {status.textContent = error.message;}
     }
+    if (stealthButton) {
+        stealthButton.addEventListener('click', () => {
+            const active = document.body.classList.toggle('assistant-stealth');
+            stealthButton.setAttribute('aria-pressed', String(active));
+            document.title = active ? 'Notes' : 'Browser Assistant — Separate Panel';
+        });
+    }
     returnButton.addEventListener('click', returnToFloating);
     shell.addEventListener('click', event => {
         const control = (event.target as Element).closest<HTMLElement>('[data-panel-control]');
@@ -120,7 +130,9 @@
         void send('click', control);
     });
     shell.addEventListener('input', event => {
-        if (event.target instanceof HTMLTextAreaElement) void send('value', event.target, event.target.value);
+        if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement) {
+            void send('value', event.target, event.target.value);
+        }
     });
     shell.addEventListener('change', event => {
         if (event.target instanceof HTMLSelectElement) void send('value', event.target, event.target.value);

@@ -12,11 +12,52 @@
             <span class="popup-mark" aria-hidden="true">BA</span>
             <h1>Browser Assistant</h1>
         </header>
+        <section id="workspace" class="popup-card popup-workspace" aria-labelledby="workspace-title">
+            <header class="workspace-top">
+                <h2 id="workspace-title">Ask &amp; Code</h2>
+                <button id="workspace-theme" type="button" aria-pressed="false">Glass appearance</button>
+            </header>
+            <p id="workspace-mode" role="status">Normal appearance • Assistant visible</p>
+            <div class="workspace-tabs" aria-label="Workspace views">
+                <button id="workspace-view-ask" type="button" aria-pressed="true" aria-controls="workspace-pane-ask">Ask a question</button>
+                <button id="workspace-view-code" type="button" aria-pressed="false" aria-controls="workspace-pane-code">Code preview</button>
+            </div>
+            <div id="workspace-pane-ask">
+                <label for="workspace-question">Your question</label>
+                <textarea id="workspace-question" rows="3" maxlength="12000" placeholder="Explain a hash table..."></textarea>
+                <label class="workspace-check"><input id="workspace-cloud" type="checkbox"> Allow configured cloud providers</label>
+                <p class="workspace-hint">Default: local Ollama. Cloud opt-in sends your question off-device and may use quota. Answers are not guaranteed; no live web access.</p>
+                <div class="workspace-actions"><button id="workspace-ask" type="button">Ask</button><button id="workspace-discard" type="button" disabled>Discard response</button></div>
+                <p id="workspace-answer-status" role="status">Ready.</p>
+                <pre id="workspace-answer" tabindex="0" aria-label="AI answer"></pre>
+                <button id="workspace-copy" type="button" disabled>Copy answer</button>
+            </div>
+            <div id="workspace-pane-code" hidden>
+                <label for="workspace-source">Local preview source</label>
+                <textarea id="workspace-source" rows="4" maxlength="20000" spellcheck="false" placeholder="Paste a snippet to study"></textarea>
+                <label for="workspace-speed">Playback pace: <output id="workspace-rate" for="workspace-speed">36 WPM</output></label>
+                <input id="workspace-speed" type="range" min="10" max="60" step="1" value="36">
+                <p class="workspace-hint">Fixed preview rate, five characters/word. This never types into a website, runs code, or submits anything.</p>
+                <div class="workspace-actions"><button id="workspace-start" type="button">Start</button><button id="workspace-pause" type="button" disabled>Pause</button><button id="workspace-stop" type="button" disabled>Stop</button></div>
+                <p id="workspace-preview-status" role="status">Preview idle.</p>
+                <progress id="workspace-progress" max="1" value="0" aria-label="Preview completion"></progress>
+                <label for="workspace-output">Read-only preview output</label>
+                <textarea id="workspace-output" rows="4" readonly spellcheck="false"></textarea>
+            </div>
+            <p class="workspace-hint">Alt+Shift+G toggles appearance here. Closing the popup stops preview playback.</p>
+            <button id="open-learning-workspace" type="button">Optional full-screen workspace</button>
+        </section>
         <section class="popup-card" aria-label="Server status">
             <div>Server <span id="server-status" role="status">Checking…</span></div>
             <p id="journal-countdown" hidden></p>
-             <button type="button" id="open-separate-panel">Open separate panel for this tab</button>
-             <p id="separate-panel-status" role="status" hidden></p>
+            <div class="popup-actions">
+                <button type="button" id="open-page-panel">Show assistant on this page</button>
+                <button type="button" id="open-separate-panel">Open separate panel for this tab</button>
+                <button type="button" id="open-stealth-overlay" title="Opens a native Windows overlay hidden from screen sharing &amp; recording across all tabs">Launch Stealth Overlay (Hidden from Screen Share)</button>
+                <button type="button" id="restart-server-btn" title="Restart the local Python backend">Restart Server</button>
+                <button type="button" id="stop-server-btn" title="Stop the local Python backend and Stealth Overlay">Stop Server</button>
+            </div>
+            <p id="separate-panel-status" role="status" hidden></p>
         </section>
         <section class="popup-card" aria-labelledby="popup-connection">
             <h2 id="popup-connection">Connection</h2>
@@ -37,13 +78,27 @@
             <div class="shortcut-row"><span>Open panel</span> <span><kbd>`</kbd> <kbd>⌃⇧O</kbd></span></div>
             <div class="shortcut-row"><span>Close panel</span> <span><kbd>]</kbd> <kbd>⌃⇧X</kbd></span></div>
             <div class="shortcut-row"><span>Vision scan</span> <span><kbd>\</kbd> <kbd>⌃⇧S</kbd></span></div>
+            <div class="shortcut-row"><span>Snip screen &amp; explain</span> <kbd>⌥⇧C</kbd></div>
             <div class="shortcut-row"><span>Minimal mode</span> <span><kbd>[</kbd> <kbd>⌃⇧M</kbd></span></div>
+            <div class="shortcut-row"><span>Stealth mode</span> <kbd>⌥⇧H</kbd></div>
+            <div class="shortcut-row"><span>Panic hide (instant)</span> <kbd>⌃⇧H</kbd></div>
+            <div class="shortcut-row"><span>Workspace glass mode</span> <kbd>⌥⇧G</kbd></div>
             <div class="shortcut-row"><span>Fill and submit journal</span> <kbd>⌥⇧J</kbd></div>
             <div class="shortcut-row"><span>Start, pause or resume</span> <kbd>⌥A</kbd></div>
             <div class="shortcut-row"><span>Answer only this question</span> <kbd>⇧4</kbd></div>
             <div class="shortcut-row"><span>Select answer without submitting</span> <kbd>⇧3</kbd></div>
         </section>
+        <section class="popup-card" aria-labelledby="popup-scope">
+            <h2 id="popup-scope">Where to start &amp; where it stops</h2>
+            <ul class="popup-guide">
+                <li><strong>MCQ / Quiz:</strong> Start on <em>Start Practice</em> or any question → advances through <em>Next</em>, sequential <em>MCQ Practice</em> / <em>Proceed</em>, or final quiz submit.</li>
+                <li><strong>Course Coding Practice:</strong> Start on the practice question list or inside a <em>Coding Practice</em> problem → solves all unsolved rows until complete.</li>
+                <li><strong>Question Bank (<code>/problems-set</code>):</strong> Start on page 1 with <em>Not Attempted</em> &amp; <em>In Progress</em> checked → finishes at the last page.</li>
+                <li><strong>One question only:</strong> Use <kbd>⇧4</kbd> (submit) or <kbd>⇧3</kbd> (select only) — never navigates next.</li>
+            </ul>
+        </section>
     </main>
     <script src="popup.js"></script>
+    <script src="workspace.js"></script>
 </body>
 </html>

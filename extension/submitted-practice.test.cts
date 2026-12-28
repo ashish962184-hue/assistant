@@ -25,6 +25,17 @@ test('rendered RREF math preserves the matrix rows in the answer request', () =>
     assert.equal(question.text, 'How many pivots does the following RREF matrix have? [[1,0,2],[0,1,-1],[0,0,0]]');
     assert.deepEqual(Array.from(question.options, option => option.text), ['1', '2', '3', '0']);
 });
+test('compound KaTeX matrices like A = [...], B = [...] preserve every matrix cleanly without duplication', () => {
+    const mk = rows => `<mrow><mo>[</mo><mtable>${rows.map(r => `<mtr>${r.map(c => `<mtd><mn>${c}</mn></mtd>`).join('')}</mtr>`).join('')}</mtable><mo>]</mo></mrow>`;
+    const {document, adapter} = fixture(`<main>
+        <div id="exam-question-wrapper-id">If <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>A</mi><mo>=</mo>${mk([[2,0,'−3'],[1,4,5],['−1',2,6]])}</mrow><annotation encoding="application/x-tex">A=...</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">20-3145-126</span></span>, <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>B</mi><mo>=</mo>${mk([[3,'−2',1],[0,1,'−4'],[5,'−1',2]])}</mrow><annotation encoding="application/x-tex">B=...</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">3-2101-45-12</span></span>. Find A + B.</div>
+        <div role="radiogroup"><label><input type="radio">[[5,-2,-2],[1,5,1],[4,1,8]]</label><label><input type="radio">[[1,2,-4],[1,3,9],[-6,3,4]]</label></div>
+        <button>SUBMIT</button></main>`);
+    const question = adapter.getQuestion(document);
+    assert.match(question.text, /A\s*=\s*\[\[2,0,-3\],\[1,4,5\],\[-1,2,6\]\]/);
+    assert.match(question.text, /B\s*=\s*\[\[3,-2,1\],\[0,1,-4\],\[5,-1,2\]\]/);
+    assert.doesNotMatch(question.text, /20-3145/);
+});
 test('submitted CCBP multi-answer layout exposes Next even when all answer controls are disabled',()=>{
     const {document,adapter}=fixture(`<main><p>What are the advantages of a hash map?</p>
         <label><input type="checkbox" disabled checked>Lower time complexity</label>
@@ -218,4 +229,44 @@ for (const practice of [true,false]) test(`a failed question in a ten-question r
     assert.deepEqual(deferred,practice?[4]:[]);
     assert.equal(reviewWaits,practice?0:2);
     assert.equal(automation.state,practice?'REVIEW_NEEDED':'COMPLETED');
+});
+
+test('non-matrix KaTeX expressions like fractions and exponents extract once without duplicate display text', () => {
+    const katex = (tex: string, display: string) =>
+        `<span class="katex"><span class="katex-mathml"><math><semantics><mrow>${display}</mrow><annotation encoding="application/x-tex">${tex}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">${display}</span></span>`;
+    const { document, adapter } = fixture(`<main>
+        <div id="exam-question-wrapper-id">If ${katex('det(A) = 5', 'det(A)=5')} and ${katex('adj(A) = B', 'adj(A)=B')}, then the inverse of ${katex('A', 'A')} is:</div>
+        <div role="radiogroup">
+            <label><input type="radio">${katex('5B', '5B')}</label>
+            <label><input type="radio">${katex('\\frac{1}{5} B', '15B')}</label>
+            <label><input type="radio">${katex('B^{-1}', 'B−1')}</label>
+            <label><input type="radio">${katex('AB', 'AB')}</label>
+        </div>
+        <button>SUBMIT</button></main>`);
+    const question = adapter.getQuestion(document);
+    assert.match(question.text, /det\(A\) = 5.*adj\(A\) = B/);
+    assert.doesNotMatch(question.text, /det\(A\)=5det\(A\)/);
+    assert.deepEqual(Array.from(question.options, option => option.text), ['5B', '\\frac{1}{5} B', 'B^{-1}', 'AB']);
+});
+
+test('MathJax mjx-container removes duplicate mjx-math display text when formatting matrices', () => {
+    const mk = rows => `<mrow><mo>(</mo><mtable>${rows.map(r => `<mtr>${r.map(c => `<mtd><mn>${c}</mn></mtd>`).join('')}</mtr>`).join('')}</mtable><mo>)</mo></mrow>`;
+    const { document, adapter } = fixture(`<main>
+        <div id="exam-question-wrapper-id">Find the determinant of the matrix <mjx-container><mjx-math>A = ⎛210132011⎞</mjx-math><mjx-assistive-mml><math><mrow><mi>A</mi><mo>=</mo>${mk([[2,1,0],[1,3,2],[0,1,1]])}</mrow></math></mjx-assistive-mml></mjx-container></div>
+        <div role="radiogroup"><label><input type="radio">1</label><label><input type="radio">2</label><label><input type="radio">3</label><label><input type="radio">4</label></div>
+        <button>SUBMIT</button></main>`);
+    const question = adapter.getQuestion(document);
+    assert.match(question.text, /A\s*=\s*\[\[2,1,0\],\[1,3,2\],\[0,1,1\]\]/);
+    assert.doesNotMatch(question.text, /210132011/);
+});
+
+test('getStartPractice picks Resume over Restart on an interrupted practice Instructions page', () => {
+    const { document, adapter } = fixture(`<main>
+        <div><h3>Instructions:</h3><p>Number of Questions: 15</p></div>
+        <button id="restart">Restart</button>
+        <button id="resume">Resume ›</button>
+    </main>`);
+    assert.equal(adapter.getStartPractice(document).id, 'resume');
+    document.querySelector('h3').textContent = 'Dashboard';
+    assert.equal(adapter.getStartPractice(document), null);
 });

@@ -216,3 +216,159 @@ test('no header Back does not fall back to an unrelated row arrow', () => {
     const { document, batch } = fixture();
     assert.equal(batch.getBackControl(document, 'https://learning.ccbp.in/problems-set'), null);
 });
+
+test('course coding practice list detects -/- and Not Attempted rows, skips 10/10 solved rows, and completes cleanly', async () => {
+    const { document, window } = parseHTML(`<html><body>
+        <header><span>Coding Practice | Determinants and Inverses - Implementation</span></header>
+        <div><span>QUESTION</span><span>DIFFICULTY</span><span>TESTCASES PASSED</span><span>SCORE</span></div>
+        <div class="row" id="r1"><span>Determinant of a 3x3 Matrix using Cofactors</span><span>Easy</span><span>10/10</span><span>Latest Attempt : 10/10</span><span>100/100</span></div>
+        <div class="row" id="r2"><span>Determinant of a 3x3 Matrix using Row Reduction</span><span>Easy</span><span>-/-</span><span>-/100</span><button>→</button></div>
+        <div class="row" id="r3"><span>Check Invertibility and Compute the Inverse</span><span>Easy</span><span>• Not Attempted</span><button aria-label="Bookmark">☆</button><button id="open-r3">→</button></div>
+    </body></html>`);
+    window.Element.prototype.getClientRects = () => [{}];
+    const batchContext = vm.createContext({ window: {}, document, URL });
+    vm.runInContext(source('coding-batch.js'), batchContext);
+    const batchApi = batchContext.window.BrowserAssistantCodingBatch;
+    assert.equal(batchApi.isCoursePracticeList(document), true);
+    const detected = batchApi.rows(document);
+    assert.deepEqual(Array.from(detected, r => r.title), [
+        'Determinant of a 3x3 Matrix using Row Reduction',
+        'Check Invertibility and Compute the Inverse',
+    ]);
+    assert.equal(detected[1].action.id, 'open-r3');
+
+    const header = document.createElement('div');
+    header.innerHTML = '<button id="cp-back"><svg></svg></button><span>Coding Practice | Determinants and Inverses - Implementation</span>';
+    document.body.prepend(header);
+    assert.equal(batchApi.getPracticeHeaderBack(document), header.querySelector('#cp-back'));
+    assert.equal(batchApi.getBackControl(document, ''), header.querySelector('#cp-back'));
+});
+
+test('starting on a course coding practice question advances to the next unsolved question and completes the practice', async () => {
+    const sourceCode = source('content.js');
+    const batchSlice = sourceCode.slice(sourceCode.indexOf('    const CODING_BATCH_KEY'), sourceCode.indexOf('    async function startPracticeAutomation'));
+    const startSlice = sourceCode.slice(sourceCode.indexOf('    async function startPracticeAutomation('), sourceCode.indexOf('    async function requestPracticeAnswer('));
+    const store = new Map();
+    const solved = [];
+    const clicks = [];
+    let screen = 'question1';
+    const location = { origin: 'https://learning.ccbp.in', href: 'https://learning.ccbp.in/question/q1', pathname: '/question/q1' };
+    const automation = { runId: 0, running: false, processed: new Set() };
+    let now = 0;
+    const context = vm.createContext({
+        URL, Date: { now: () => now }, setTimeout: (fn, ms) => { now += ms; fn(); }, location, automation, document: {}, isCollapsed: true, isHidden: true, selectedTab: 'auto',
+        directRun: null, root: { style: {} },
+        sessionStorage: { setItem: (k, v) => store.set(k, v), getItem: k => store.get(k), removeItem: k => store.delete(k) },
+        getAutomationContext: () => ({ mode: 'FULL', target: { id: 'ccbp-learning-practice' } }),
+        getAutomationAdapter: () => ({ id: 'semantic-mcq', isComplete: () => false }),
+        automationPolicy: { canExecute: () => true }, render() {}, updateAutomationUI() {},
+        stopAutomation: state => { automation.running = false; automation.state = state; },
+        normalizeAutomationText: text => text,
+        waitWhilePaused: async () => automation.running,
+        getAuthorizedQuestion: () => screen === 'question1'
+            ? { type: 'code', title: 'Q1 Cofactors' }
+            : screen === 'question2'
+            ? { type: 'code', title: 'Q2 Row Reduction' }
+            : null,
+        runCodingAutomation: async q => {
+            solved.push(q.title);
+            automation.completed++;
+            return true;
+        },
+        window: {
+            location,
+            BrowserAssistantCoding: { getDetectionError: () => '' },
+            BrowserAssistantCodingBatch: {
+                isCoursePracticeList: () => screen === 'list',
+                pageRange: () => null,
+                pageKey: () => screen,
+                nextPage: () => null,
+                getPracticeHeaderBack: () => (screen === 'question1' || screen === 'question2') ? { click: () => { clicks.push('back'); screen = 'list'; location.pathname = '/course'; location.href = 'https://learning.ccbp.in/course'; } } : null,
+                getBackControl: () => ({ click: () => { clicks.push('back'); screen = 'list'; location.pathname = '/course'; location.href = 'https://learning.ccbp.in/course'; } }),
+                rows: () => solved.includes('Q2 Row Reduction') ? [] : [{ title: 'Q2 Row Reduction', href: '/question/q2', action: { click: () => { clicks.push('open-q2'); screen = 'question2'; location.pathname = '/question/q2'; location.href = 'https://learning.ccbp.in/question/q2'; } } }],
+                matchesQuestion: (q, batch) => Boolean(q?.type === 'code' && (!batch.title || q.title === batch.title)),
+            },
+        },
+    });
+    vm.runInContext(batchSlice, context);
+    vm.runInContext(startSlice, context);
+    await context.startPracticeAutomation();
+    assert.deepEqual(solved, ['Q1 Cofactors', 'Q2 Row Reduction']);
+    assert.deepEqual(clicks, ['back', 'open-q2', 'back']);
+    assert.equal(automation.state, 'COMPLETED');
+    assert.equal(automation.completed, 2);
+});
+
+test('Coding Practice header without pipe matches Back control and getNext detects Next beside Run/Submit', async () => {
+    const { document, window } = parseHTML(`<html><body>
+        <header><button id="cp-plain-back"><svg></svg></button><span>Coding Practice</span></header>
+        <div id="bar"><button>Run</button><button disabled>Submit</button><button id="next-q">Next</button></div>
+        <div id="other"><a href="/next">Next</a></div>
+    </body></html>`);
+    window.Element.prototype.getClientRects = () => [{}];
+    const batchCtx = vm.createContext({ window: {}, document, URL });
+    vm.runInContext(source('coding-batch.js'), batchCtx);
+    const batchApi = batchCtx.window.BrowserAssistantCodingBatch;
+    assert.equal(batchApi.getPracticeHeaderBack(document), document.getElementById('cp-plain-back'));
+    assert.equal(batchApi.getBackControl(document, ''), document.getElementById('cp-plain-back'));
+
+    document.getElementById('other').innerHTML = '';
+    const codingCtx = vm.createContext({ window: {}, document });
+    vm.runInContext(source('coding-automation.js'), codingCtx);
+    assert.equal(codingCtx.window.BrowserAssistantCoding.getNext(document), document.getElementById('next-q'));
+});
+
+test('starting on Accepted Submissions tab with Next advances directly to next coding question', async () => {
+    const sourceCode = source('content.js');
+    const batchSlice = sourceCode.slice(sourceCode.indexOf('    const CODING_BATCH_KEY'), sourceCode.indexOf('    async function startPracticeAutomation'));
+    const startSlice = sourceCode.slice(sourceCode.indexOf('    async function startPracticeAutomation('), sourceCode.indexOf('    async function requestPracticeAnswer('));
+    const store = new Map();
+    const solved = [];
+    const clicks = [];
+    let screen = 'q1-submissions';
+    const location = { origin: 'https://learning.ccbp.in', href: 'https://learning.ccbp.in/question/q1', pathname: '/question/q1' };
+    const automation = { runId: 0, running: false, processed: new Set() };
+    let now = 0;
+    const context = vm.createContext({
+        URL, Date: { now: () => now }, setTimeout: (fn, ms) => { now += ms; fn(); }, location, automation, document: {}, isCollapsed: true, isHidden: true, selectedTab: 'auto',
+        directRun: null, root: { style: {} },
+        sessionStorage: { setItem: (k, v) => store.set(k, v), getItem: k => store.get(k), removeItem: k => store.delete(k) },
+        getAutomationContext: () => ({ mode: 'FULL', target: { id: 'ccbp-learning-practice' } }),
+        getAutomationAdapter: () => ({ id: 'semantic-mcq', isComplete: () => false }),
+        automationPolicy: { canExecute: () => true }, render() {}, updateAutomationUI() {},
+        stopAutomation: state => { automation.running = false; automation.state = state; },
+        normalizeAutomationText: text => text,
+        waitWhilePaused: async () => automation.running,
+        getAuthorizedQuestion: () => screen === 'q2-description' ? { type: 'code', title: 'Q2 Same Tree' } : null,
+        runCodingAutomation: async q => {
+            solved.push(q.title);
+            automation.completed++;
+            screen = 'q2-accepted';
+            return true;
+        },
+        window: {
+            location,
+            BrowserAssistantCoding: {
+                getDetectionError: () => '',
+                getResult: () => (screen === 'q1-submissions' || screen === 'q2-accepted') ? 'passed' : null,
+                getNext: () => screen === 'q1-submissions' ? { click: () => { clicks.push('next'); screen = 'q2-description'; location.pathname = '/question/q2'; location.href = 'https://learning.ccbp.in/question/q2'; } } : null,
+                getDescriptionTab: () => null,
+            },
+            BrowserAssistantCodingBatch: {
+                isCoursePracticeList: () => false,
+                pageRange: () => null,
+                pageKey: () => screen,
+                nextPage: () => null,
+                getPracticeHeaderBack: () => ({ click: () => { clicks.push('back'); screen = 'course-home'; location.pathname = '/course'; location.href = 'https://learning.ccbp.in/course'; } }),
+                getBackControl: () => ({ click: () => { clicks.push('back'); screen = 'course-home'; location.pathname = '/course'; location.href = 'https://learning.ccbp.in/course'; } }),
+                matchesQuestion: (q, batch) => Boolean(q?.type === 'code' && (!batch.title || q.title === batch.title)),
+            },
+        },
+    });
+    vm.runInContext(batchSlice, context);
+    vm.runInContext(startSlice, context);
+    await context.startPracticeAutomation();
+    assert.deepEqual(solved, ['Q2 Same Tree']);
+    assert.deepEqual(clicks, ['next', 'back']);
+    assert.equal(automation.state, 'COMPLETED');
+});

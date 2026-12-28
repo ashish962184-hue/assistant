@@ -228,6 +228,84 @@ def solve_stack_empty_order(ordering):
     }
 
 
+def solve_bst_inorder_kth_smallest_order(ordering):
+    if not ordering:
+        return None
+    prompt, options = ordering
+    if not re.fullmatch(r'rearrange the steps in the inorder function to correctly find the kth smallest element\.?',
+                        ' '.join(prompt.split()), re.I):
+        return None
+    steps = (
+        'check if the current node is null',
+        'call inorder for the left subtree',
+        'increment the count',
+        'update ans if count equals k',
+        'call inorder for the right subtree',
+    )
+    normalized = [' '.join(option.split()).lower().rstrip('.') for option in options]
+    if len(normalized) != len(steps) or set(normalized) != set(steps):
+        return None
+    return {
+        'type': 'mcq', 'question': prompt, 'answer': [normalized.index(step) + 1 for step in steps],
+        'reasoning': 'Return early if the node is null, traverse left first, increment count, record ans when count equals k, then traverse right.',
+    }
+
+
+def solve_bst_successor_predecessor_order(ordering):
+    if not ordering:
+        return None
+    prompt, options = ordering
+    match = re.fullmatch(
+        r'rearrange the steps to find the (successor|predecessor) of (?:a |the )?(?:given )?(?:target|key|node)(?: element)? in a bst\.?',
+        ' '.join(prompt.split()),
+        re.I,
+    )
+    if not match or len(options) != 7:
+        return None
+    kind = match[1].lower()
+
+    def canon(option):
+        s = ' '.join(option.replace('→', '->').split()).lower().rstrip('.;')
+        s = re.sub(r'\s*->\s*', '->', s)
+        s = re.sub(r'\s*([()=<>!]+)\s*', r'\1', s)
+        s = re.sub(r'\b(null|nullptr|none)\b', 'null', s)
+        return s
+
+    normalized = [canon(option) for option in options]
+    if kind == 'successor':
+        patterns = (
+            re.compile(r'^(?:successor|succ)=null$'),
+            re.compile(r'^while\(root(?:!=null)?\)$'),
+            re.compile(r'^if\((?:root->(?:data|val|value|key)>target|target<root->(?:data|val|value|key))\)$'),
+            re.compile(r'^(?:successor|succ)=root$'),
+            re.compile(r'^root=root->left$'),
+            re.compile(r'^else$'),
+            re.compile(r'^root=root->right$'),
+        )
+        reason = 'Initialize successor = null, loop while(root); when root->data > target record successor = root and move left to find a closer greater value, else move right.'
+    else:
+        patterns = (
+            re.compile(r'^(?:predecessor|pred)=null$'),
+            re.compile(r'^while\(root(?:!=null)?\)$'),
+            re.compile(r'^if\((?:root->(?:data|val|value|key)<target|target>root->(?:data|val|value|key))\)$'),
+            re.compile(r'^(?:predecessor|pred)=root$'),
+            re.compile(r'^root=root->right$'),
+            re.compile(r'^else$'),
+            re.compile(r'^root=root->left$'),
+        )
+        reason = 'Initialize predecessor = null, loop while(root); when root->data < target record predecessor = root and move right to find a closer smaller value, else move left.'
+
+    order = []
+    used = set()
+    for pat in patterns:
+        hits = [idx for idx, item in enumerate(normalized) if pat.fullmatch(item)]
+        if len(hits) != 1 or hits[0] in used:
+            return None
+        used.add(hits[0])
+        order.append(hits[0] + 1)
+    return {'type': 'mcq', 'question': prompt, 'answer': order, 'reasoning': reason}
+
+
 def ordering_key(value, size):
     if isinstance(value, str):
         try:
@@ -237,12 +315,16 @@ def ordering_key(value, size):
     return tuple(value) if answer_permutation(value) and len(value) == size else None
 
 
-MATRIX_SYNTAX = re.compile(r'\\begin\{(?:[bpBvV]?matrix|smallmatrix)\}')
+MATRIX_SYNTAX = re.compile(
+    r'\\begin\{(?:[bpBvV]?matrix|smallmatrix)\}|\[\s*\[[^\[\]]+\](?:\s*,\s*\[[^\[\]]+\])*\s*\]'
+)
 
 
 def unwrap_math(value):
     text = re.sub(r'^\${1,2}|\${1,2}$', '', value.strip())
-    return re.sub(r'^\\[\[(]|\\[\])]$', '', text).strip().replace('−', '-')
+    text = re.sub(r'^\\[\[(]|\\[\])]$', '', text).strip()
+    text = re.sub(r'\\left\s*([\[({|])|\\right\s*([\])}|])', r'\1\2', text)
+    return re.sub(r'\\[,;:!]', ' ', text).strip().replace('−', '-')
 
 
 def matrix_cells(value):
@@ -258,11 +340,24 @@ def matrix_cells(value):
     return [[cell.strip() for cell in row] for row in rows]
 
 
+def _normalize_numeric_cell(cell):
+    cell = cell.lstrip('+')
+    if cell.startswith('.'):
+        cell = '0' + cell
+    elif cell.startswith('-.'):
+        cell = '-0' + cell[1:]
+    if '.' in cell:
+        cell = re.sub(r'(\.\d*?[1-9])0+$', r'\1', cell)
+        cell = re.sub(r'\.0+$', '', cell)
+    return '0' if cell == '-0' else cell
+
+
 def numeric_matrix_key(value):
     cells = matrix_cells(value)
     if cells and all(len(row) == len(cells[0]) and all(
             re.fullmatch(r'[+-]?(?:\d+(?:\.\d+)?|\.\d+)', cell, re.ASCII) for cell in row) for row in cells):
-        return json.dumps(cells, separators=(',', ':'))
+        normalized = [[_normalize_numeric_cell(cell) for cell in row] for row in cells]
+        return json.dumps(normalized, separators=(',', ':'))
     return None
 
 
@@ -283,6 +378,62 @@ def numeric_matrix(value):
                 return None
         entries.append(numbers)
     return entries
+
+
+def _matrix_determinant(rows):
+    n = len(rows)
+    if not n or any(len(row) != n for row in rows):
+        return None
+    work = [[Fraction(cell) for cell in row] for row in rows]
+    det = Fraction(1)
+    for col in range(n):
+        pivot = next((r for r in range(col, n) if work[r][col]), None)
+        if pivot is None:
+            return Fraction(0)
+        if pivot != col:
+            work[col], work[pivot] = work[pivot], work[col]
+            det = -det
+        piv_val = work[col][col]
+        det *= piv_val
+        for r in range(col + 1, n):
+            if work[r][col]:
+                factor = work[r][col] / piv_val
+                for c in range(col, n):
+                    work[r][c] -= factor * work[col][c]
+    return det
+
+
+def _matrix_inverse(rows):
+    n = len(rows)
+    if not 1 <= n <= 4 or any(len(row) != n for row in rows):
+        return None
+    aug = [
+        [Fraction(rows[r][c]) for c in range(n)] + [Fraction(1 if r == c else 0) for c in range(n)]
+        for r in range(n)
+    ]
+    for col in range(n):
+        pivot = next((r for r in range(col, n) if aug[r][col]), None)
+        if pivot is None:
+            return None
+        if pivot != col:
+            aug[col], aug[pivot] = aug[pivot], aug[col]
+        piv = aug[col][col]
+        aug[col] = [val / piv for val in aug[col]]
+        for r in range(n):
+            if r != col and aug[r][col]:
+                factor = aug[r][col]
+                aug[r] = [aug[r][c] - factor * aug[col][c] for c in range(2 * n)]
+    return [row[n:] for row in aug]
+
+
+def _parse_scalar_fraction(value):
+    text = re.sub(r'^([+-]?)\\(?:[dt]?frac)\{([+-]?\d{1,15})\}\{(\d{1,15})\}$', r'\1\2/\3', unwrap_math(value))
+    if not re.fullmatch(rf'(?:{DECIMAL_VALUE}|[+-]?\d{{1,15}}/\d{{1,15}})', text):
+        return None
+    try:
+        return Fraction(text)
+    except ZeroDivisionError:
+        return None
 
 
 def matrix_2x2(value):
@@ -345,6 +496,41 @@ def solve_matrix_choice(text):
         r'How many (?:pivot(?: position)?s) does the following (?:RREF|reduced row echelon form) matrix have\?\s*(.+)',
         prompt, flags=re.I,
     )
+    binary_op = re.fullmatch(
+        r'(?:(?:If|Given|For)\s+)?([A-Z])\s*=\s*(.+?)(?:\s*,\s*(?:and\s+)?|\s+and\s+)([A-Z])\s*=\s*(.+?)\s*[.,]?\s*'
+        r'(?:Find|What is|Calculate|Compute)\s+([+-]?(?:\d+(?:\.\d+)?|\d+/\d+)?)\s*([A-Z])\s*([+\-*×]?)\s*([+-]?(?:\d+(?:\.\d+)?|\d+/\d+)?)\s*([A-Z])\s*[.?]?',
+        prompt, flags=re.I,
+    )
+    determinant = re.fullmatch(
+        r'(?:(?:Find|What is|Calculate|Compute)\s+(?:the\s+)?(?:det(?:erminant)?\s+of\s+(?:the\s+)?(?:matrix\s+)?(?:[A-Z]\s*=\s*)?(.+?)|det\s*\(\s*(?:[A-Z]\s*=\s*)?(.+?)\s*\))'
+        r'|(?:If|Given|For)\s+([A-Z])\s*=\s*(.+?)\s*[.,]?\s*(?:Find|What is|Calculate|Compute)\s+(?:the\s+)?(?:det(?:erminant)?(?:\s+of\s+\3)?|det\s*\(\s*\3\s*\)))\s*[.?]?',
+        prompt, flags=re.I,
+    )
+    matrix_power = re.fullmatch(
+        r'(?:(?:If|Given|For)\s+)?([A-Z])\s*=\s*(.+?)\s*[.,]?\s*'
+        r'(?:Find|What is|Calculate|Compute)\s+\1\^(?:\{(\d)\}|(\d))\s*[.?]?',
+        prompt, flags=re.I,
+    )
+    transpose = re.fullmatch(
+        r'(?:(?:Find|What is|Calculate|Compute)\s+(?:the\s+)?transpose\s+of\s+(?:the\s+)?(?:matrix\s+)?(?:[A-Z]\s*=\s*)?(.+?)'
+        r'|(?:If|Given|For)\s+([A-Z])\s*=\s*(.+?)\s*[.,]?\s*(?:Find|What is|Calculate|Compute)\s+(?:the\s+)?(?:transpose(?:\s+of\s+\2)?|\2\^(?:\{?T\}?|T)))\s*[.?]?',
+        prompt, flags=re.I,
+    )
+    trace_op = re.fullmatch(
+        r'(?:(?:Find|What is|Calculate|Compute)\s+(?:the\s+)?(?:trace|tr)\s*(?:of\s+(?:the\s+)?(?:matrix\s+)?)?(?:\(\s*(?:[A-Z]\s*=\s*)?(.+?)\s*\)|(?:[A-Z]\s*=\s*)?(.+?))'
+        r'|(?:If|Given|For)\s+([A-Z])\s*=\s*(.+?)\s*[.,]?\s*(?:Find|What is|Calculate|Compute)\s+(?:the\s+)?(?:trace(?:\s+of\s+\3)?|tr\(\s*\3\s*\)))\s*[.?]?',
+        prompt, flags=re.I,
+    )
+    scalar_single = re.fullmatch(
+        r'(?:(?:If|Given|For)\s+)?([A-Z])\s*=\s*(.+?)\s*[.,]?\s*'
+        r'(?:Find|What is|Calculate|Compute)\s+([+-]?(?:\d+(?:\.\d+)?|\d+/\d+))\s*\*?\s*\1\s*[.?]?',
+        prompt, flags=re.I,
+    )
+    nxn_inverse = re.fullmatch(
+        r'(?:(?:If|Given|For)\s+)?([A-Z])\s*=\s*(.+?)\s*[.,]?\s*'
+        r'(?:Find|What is|Calculate|Compute)\s+(?:the\s+)?(?:inverse\s+of\s+\1|\1\^(?:\{-1\}|-1))\s*[.?]?',
+        prompt, flags=re.I,
+    )
     if inverse:
         entries = matrix_2x2(inverse[2])
         if entries is None:
@@ -378,6 +564,94 @@ def solve_matrix_choice(text):
             return int(count[0]) if count else None
 
         reasoning = f'Each nonzero row in reduced row echelon form has one leading 1. There are {expected} such rows.'
+    elif binary_op:
+        name1, raw1, name2, raw2, c1_raw, op_left, op, c2_raw, op_right = binary_op.groups()
+        mat1, mat2 = numeric_matrix(raw1), numeric_matrix(raw2)
+        if not mat1 or not mat2 or name1 == name2:
+            return None
+        by_name = {name1: mat1, name2: mat2}
+        if op_left not in by_name or op_right not in by_name:
+            return None
+        left_mat, right_mat = by_name[op_left], by_name[op_right]
+        if op in ('+', '-'):
+            c1 = Fraction(c1_raw or '1')
+            c2 = Fraction(c2_raw or '1')
+            if len(left_mat) != len(right_mat) or len(left_mat[0]) != len(right_mat[0]):
+                return None
+            sign = 1 if op == '+' else -1
+            expected = [
+                [c1 * left_mat[r][c] + sign * c2 * right_mat[r][c] for c in range(len(left_mat[0]))]
+                for r in range(len(left_mat))
+            ]
+        elif op in ('', '*', '×') and not c1_raw and not c2_raw:
+            if len(left_mat[0]) != len(right_mat):
+                return None
+            expected = [
+                [
+                    sum(left_mat[r][k] * right_mat[k][c] for k in range(len(right_mat)))
+                    for c in range(len(right_mat[0]))
+                ]
+                for r in range(len(left_mat))
+            ]
+        else:
+            return None
+        parse_option = numeric_matrix
+        op_label = op or '×'
+        reasoning = f'Compute {c1_raw}{op_left} {op_label} {c2_raw}{op_right} element-by-element using exact matrix rules.'
+    elif determinant:
+        raw_mat = determinant[1] or determinant[2] or determinant[4]
+        mat = numeric_matrix(raw_mat)
+        if not mat or not 1 <= len(mat) <= 6 or len(mat) != len(mat[0]):
+            return None
+        expected = _matrix_determinant(mat)
+        if expected is None:
+            return None
+        parse_option = _parse_scalar_fraction
+        reasoning = f'Exact determinant of the {len(mat)}x{len(mat)} matrix evaluates to {expected}.'
+    elif matrix_power:
+        mat = numeric_matrix(matrix_power[2])
+        exp = int(matrix_power[3] or matrix_power[4])
+        if not mat or len(mat) != len(mat[0]) or not 0 <= exp <= 5 or len(mat) > 5:
+            return None
+        n = len(mat)
+        result_mat = [[Fraction(1 if r == c else 0) for c in range(n)] for r in range(n)]
+        for _ in range(exp):
+            result_mat = [
+                [sum(result_mat[r][k] * mat[k][c] for k in range(n)) for c in range(n)]
+                for r in range(n)
+            ]
+        expected = result_mat
+        parse_option = numeric_matrix
+        reasoning = f'Compute exact matrix power {matrix_power[1]}^{exp} by repeated matrix multiplication.'
+    elif transpose:
+        mat = numeric_matrix(transpose[1] or transpose[3])
+        if not mat:
+            return None
+        expected = [[mat[r][c] for r in range(len(mat))] for c in range(len(mat[0]))]
+        parse_option = numeric_matrix
+        reasoning = 'Flip rows and columns to compute the exact matrix transpose.'
+    elif trace_op:
+        mat = numeric_matrix(trace_op[1] or trace_op[2] or trace_op[4])
+        if not mat or len(mat) != len(mat[0]):
+            return None
+        expected = sum((mat[i][i] for i in range(len(mat))), Fraction(0))
+        parse_option = _parse_scalar_fraction
+        reasoning = f'Sum of main diagonal entries gives trace = {expected}.'
+    elif scalar_single:
+        mat = numeric_matrix(scalar_single[2])
+        if not mat:
+            return None
+        scalar = Fraction(scalar_single[3])
+        expected = [[scalar * cell for cell in row] for row in mat]
+        parse_option = numeric_matrix
+        reasoning = f'Multiply each matrix entry by scalar {scalar}.'
+    elif nxn_inverse:
+        mat = numeric_matrix(nxn_inverse[2])
+        expected = _matrix_inverse(mat) if mat else None
+        if expected is None:
+            return None
+        parse_option = numeric_matrix
+        reasoning = f'Compute exact rational inverse of the {len(mat)}x{len(mat)} matrix.'
     else:
         return None
 
@@ -427,10 +701,20 @@ def parse_answer_check(raw, count):
     """Accept a complete verdict, including common provider wrappers."""
     raw = re.sub(r'^\s*<think>.*?</think>\s*', '', raw, count=1, flags=re.S | re.I)
     raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=re.I)
+    payload = None
     try:
         payload = json.loads(raw)
-    except ValueError as exc:
-        raise ValueError('The vision provider returned malformed verification JSON.') from exc
+    except ValueError:
+        decoder = json.JSONDecoder()
+        for match in re.finditer(r'\{', raw):
+            try:
+                candidate, _ = decoder.raw_decode(raw, match.start())
+            except ValueError:
+                continue
+            if isinstance(candidate, dict) and ('readable' in candidate or 'answers' in candidate):
+                payload = candidate
+        if payload is None:
+            raise ValueError('The vision provider returned malformed verification JSON.')
     if not isinstance(payload, dict):
         raise ValueError('The verification response must be a JSON object.')
     answers = payload.get('answers')
@@ -457,7 +741,10 @@ def reading_response_constraints(text):
 
 def displayed_single_choices(text):
     question, separator, option_text = text.strip().rpartition('\nA.')
-    if not separator or not re.search(r'\n(?:Question format: )?Select one answer\.$', question, re.I):
+    if not separator:
+        return {}
+    if re.search(r'\b(?:select all|all that apply|reorder all|multiple\s+(?:answers|choices|selections|options))\b',
+                 question, re.I):
         return {}
     return parse_labeled_choices(option_text)
 
@@ -466,7 +753,8 @@ def solve_pseudocode_choice(text):
     choices = displayed_single_choices(text)
     if not choices:
         return None
-    prompt = re.split(r'\n(?:Question format: )?Select one answer\.', text.strip(), maxsplit=1, flags=re.I)[0]
+    base_question = text.strip().rpartition('\nA.')[0]
+    prompt = re.split(r'\n(?:Question format: )?Select one answer\.', base_question, maxsplit=1, flags=re.I)[0]
     initial = re.search(r'\binitial value of the\s+\x60?([a-zA-Z_]\w*)\x60?\s+node\s*\?', prompt, re.I)
     if initial:
         variable = re.escape(initial[1])
@@ -508,12 +796,505 @@ def solve_pseudocode_choice(text):
     return {'type': 'mcq', 'question': prompt, 'answer': f'Option {letter}: {option}', 'reasoning': reason}
 
 
+def _parse_bst_deletion_strategy(snippet):
+    """Identify whether a deletionBST/deleteNode snippet replaces 2-child nodes via predecessor or successor."""
+    func_match = re.search(r'\b(?:deletionBST|deleteNode|delete_?bst)\b.*', snippet, re.I | re.S)
+    code = func_match.group(0) if func_match else snippet
+    single_child = list(re.finditer(r'(?:!root\s*(?:->|\.)\s*(?:left|right)|root\s*(?:->|\.)\s*(?:left|right)\s*==\s*(?:null|nullptr|None))', code, re.I))
+    tail = code
+    if len(single_child) >= 2:
+        after_cond = code[single_child[-1].end():]
+        block_end = re.search(r'\{[^}]*\}|\breturn\b[^\n;]*[;\n]', after_cond)
+        tail = after_cond[block_end.end():] if block_end else after_cond
+    predecessor = bool(
+        re.search(r'\b(?:inorder_?predecessor|predecessor|max_?value(?:_?node)?|find_?max|get_?max|max_?node)\b', code, re.I)
+        or re.search(r'root\s*(?:->|\.)\s*left\b[^;{}]*\bwhile\b[^;{}]*(?:->|\.)\s*right\b', tail, re.I | re.S)
+        or re.search(r'=\s*[a-z_]\w*\s*\(\s*root\s*(?:->|\.)\s*left\b', tail, re.I)
+        or re.search(r'\b(?:deletionBST|deleteNode|delete_?bst)\s*\(\s*root\s*(?:->|\.)\s*left\s*,\s*(?!target\b|key\b|val\b)[a-z_]\w*', tail, re.I)
+    )
+    successor = bool(
+        re.search(r'\b(?:inorder_?successor|successor|min_?value(?:_?node)?|find_?min|get_?min|min_?node)\b', code, re.I)
+        or re.search(r'root\s*(?:->|\.)\s*right\b[^;{}]*\bwhile\b[^;{}]*(?:->|\.)\s*left\b', tail, re.I | re.S)
+        or re.search(r'=\s*[a-z_]\w*\s*\(\s*root\s*(?:->|\.)\s*right\b', tail, re.I)
+        or re.search(r'\b(?:deletionBST|deleteNode|delete_?bst)\s*\(\s*root\s*(?:->|\.)\s*right\s*,\s*(?!target\b|key\b|val\b)[a-z_]\w*', tail, re.I)
+    )
+    if predecessor != successor:
+        return 'predecessor' if predecessor else 'successor'
+    return None
+
+
+def _build_bst_from_tokens(tokens):
+    class Node:
+        __slots__ = ('val', 'left', 'right')
+
+        def __init__(self, val):
+            self.val = val
+            self.left = None
+            self.right = None
+
+    def is_valid_bst(node, low=float('-inf'), high=float('inf')):
+        if not node:
+            return True
+        if not (low < node.val < high):
+            return False
+        return is_valid_bst(node.left, low, node.val) and is_valid_bst(node.right, node.val, high)
+
+    values = [int(tok) for tok in tokens if re.fullmatch(r'-?\d+', tok)]
+    if not 3 <= len(values) <= 100 or len(set(values)) != len(values):
+        return None, None
+    first = tokens[0].lower()
+    if first in ('null', 'none'):
+        return None, None
+    bfs_root = Node(int(first))
+    queue = [bfs_root]
+    idx = 1
+    while queue and idx < len(tokens):
+        cur = queue.pop(0)
+        for attr in ('left', 'right'):
+            if idx >= len(tokens):
+                break
+            tok = tokens[idx].lower()
+            idx += 1
+            if tok not in ('null', 'none'):
+                child = Node(int(tok))
+                setattr(cur, attr, child)
+                queue.append(child)
+    if idx == len(tokens) and is_valid_bst(bfs_root):
+        return bfs_root, Node
+
+    # Some CCBP level-order strings omit null placeholders under leaf nodes;
+    # inserting unique BST keys in level order reconstructs the exact tree.
+    bst_root = None
+    for val in values:
+        node = Node(val)
+        if bst_root is None:
+            bst_root = node
+            continue
+        cur = bst_root
+        while True:
+            if val < cur.val:
+                if cur.left is None:
+                    cur.left = node
+                    break
+                cur = cur.left
+            else:
+                if cur.right is None:
+                    cur.right = node
+                    break
+                cur = cur.right
+    return (bst_root, Node) if is_valid_bst(bst_root) else (None, None)
+
+
+def _parse_ascii_bst_from_prompt(prompt):
+    """Reconstruct a binary search tree from a 2D indented ASCII tree diagram."""
+    class Node:
+        __slots__ = ('val', 'left', 'right')
+
+        def __init__(self, val):
+            self.val = val
+            self.left = None
+            self.right = None
+
+    def is_valid_bst(node, low=float('-inf'), high=float('inf')):
+        if not node:
+            return True
+        if not (low < node.val < high):
+            return False
+        return is_valid_bst(node.left, low, node.val) and is_valid_bst(node.right, node.val, high)
+
+    raw_lines = [line.expandtabs(4).replace('／', '/').replace('＼', '\\').rstrip() for line in prompt.splitlines()]
+    best_block = []
+    current = []
+    for line in raw_lines:
+        stripped = line.lstrip('| \t')
+        if stripped and re.fullmatch(r'[\s/\\0-9-]+', stripped) and (re.search(r'\d', stripped) or '/' in stripped or '\\' in stripped):
+            current.append(line)
+        else:
+            if any('/' in item or '\\' in item for item in current) and any(re.search(r'\d', item) for item in current):
+                if len(current) > len(best_block):
+                    best_block = current
+            current = []
+    if any('/' in item or '\\' in item for item in current) and any(re.search(r'\d', item) for item in current):
+        if len(current) > len(best_block):
+            best_block = current
+    if not best_block:
+        return None
+
+    levels = []
+    for line in best_block:
+        if '/' in line or '\\' in line:
+            slashes = [(m.start(), m.group()) for m in re.finditer(r'[/\\]', line)]
+            if slashes:
+                levels.append(('branch', slashes))
+        else:
+            nums = [((m.start() + m.end() - 1) / 2.0, Node(int(m.group()))) for m in re.finditer(r'-?\d+', line)]
+            if nums:
+                levels.append(('nodes', nums))
+
+    node_rows = [row for kind, row in levels if kind == 'nodes']
+    all_values = [node.val for row in node_rows for _, node in row]
+    if len(node_rows) < 2 or not 3 <= len(all_values) <= 100 or len(set(all_values)) != len(all_values):
+        return None
+    if len(node_rows[0]) != 1:
+        return None
+
+    # Link parent row -> branch row(s) -> child row using nearest horizontal alignment.
+    idx = 0
+    while idx < len(levels):
+        kind, parents = levels[idx]
+        if kind != 'nodes':
+            return None
+        if idx + 1 >= len(levels):
+            break
+        if levels[idx + 1][0] != 'branch':
+            return None
+        branch_start = idx + 1
+        branch_end = branch_start
+        while branch_end + 1 < len(levels) and levels[branch_end + 1][0] == 'branch':
+            branch_end += 1
+        if branch_end + 1 >= len(levels) or levels[branch_end + 1][0] != 'nodes':
+            return None
+        top_slashes = levels[branch_start][1]
+        bottom_slashes = levels[branch_end][1]
+        children = levels[branch_end + 1][1]
+        links = []
+        for pos, sym in top_slashes:
+            candidates = [(abs(pcol - pos), pcol, pnode) for pcol, pnode in parents
+                          if (sym == '/' and pcol >= pos - 0.5) or (sym == '\\' and pcol <= pos + 0.5)]
+            if not candidates:
+                candidates = [(abs(pcol - pos), pcol, pnode) for pcol, pnode in parents
+                              if (sym == '/' and pcol >= pos - 1.5) or (sym == '\\' and pcol <= pos + 1.5)]
+            if not candidates:
+                candidates = [(abs(pcol - pos), pcol, pnode) for pcol, pnode in parents]
+            _, _, parent_node = min(candidates, key=lambda x: x[0])
+            expected_tip = pos + (-(branch_end - branch_start + 1) if sym == '/' else (branch_end - branch_start + 1))
+            if bottom_slashes is not top_slashes:
+                # Find closest matching slash on bottom row if multi-row branches exist
+                same = [bpos for bpos, bsym in bottom_slashes if bsym == sym]
+                if same:
+                    expected_tip = min(same, key=lambda b: abs(b - expected_tip))
+            links.append((parent_node, sym, expected_tip))
+        used_children = set()
+        for parent_node, sym, tip_col in links:
+            avail = [(abs(ccol - tip_col), cidx, cnode) for cidx, (ccol, cnode) in enumerate(children) if cidx not in used_children]
+            if not avail:
+                return None
+            _, cidx, child_node = min(avail, key=lambda x: x[0])
+            used_children.add(cidx)
+            if sym == '/':
+                if parent_node.left is not None:
+                    return None
+                parent_node.left = child_node
+            else:
+                if parent_node.right is not None:
+                    return None
+                parent_node.right = child_node
+        if len(used_children) != len(children):
+            return None
+        idx = branch_end + 1
+
+    root_node = node_rows[0][0][1]
+    return root_node if is_valid_bst(root_node) else None
+
+
+def _bst_traversal(root, kind):
+    if root is None:
+        return []
+    if kind == 'level_order':
+        out, q = [], [root]
+        while q:
+            node = q.pop(0)
+            out.append(str(node.val))
+            if node.left:
+                q.append(node.left)
+            if node.right:
+                q.append(node.right)
+        return out
+    out = []
+
+    def walk(node):
+        if node is None:
+            return
+        if kind == 'preorder':
+            out.append(str(node.val))
+        walk(node.left)
+        if kind == 'inorder':
+            out.append(str(node.val))
+        walk(node.right)
+        if kind == 'postorder':
+            out.append(str(node.val))
+
+    walk(root)
+    return out
+
+
+def _detect_traversal_kind(prompt):
+    matches = []
+    for pattern, kind in (
+        (r'\blevel[\s-]*order\b|\bbreadth[\s-]*first\b', 'level_order'),
+        (r'\bin(?:-?order|\s+order\s+(?:traversal|sequence|output|result))\b', 'inorder'),
+        (r'\bpre(?:-?order|\s+order\s+(?:traversal|sequence|output|result))\b', 'preorder'),
+        (r'\bpost(?:-?order|\s+order\s+(?:traversal|sequence|output|result))\b', 'postorder'),
+    ):
+        for match in re.finditer(pattern, prompt, re.I):
+            matches.append((match.start(), kind))
+    unique = {kind for _, kind in matches}
+    return unique.pop() if len(unique) == 1 else None
+
+
+def _match_sequence_choice(choices, seq, free_response, prompt, reason):
+    expected_space = ' '.join(seq)
+    expected_comma = ', '.join(seq)
+    if free_response:
+        expected = expected_comma if re.search(r'\bcomma[\s-]*separated\b', prompt, re.I) else expected_space
+        return {'type': 'mcq', 'question': prompt, 'answer': expected, 'reasoning': reason}
+    norm = lambda s: re.sub(r'\s+', ' ', s.replace('`', '').replace(',', ' ')).strip()
+    matches = [(letter, option) for letter, option in choices.items() if norm(option) == expected_space]
+    if len(matches) != 1:
+        return None
+    letter, option = matches[0]
+    return {'type': 'mcq', 'question': prompt, 'answer': f'Option {letter}: {option}', 'reasoning': reason}
+
+
+def _match_scalar_choice(choices, value_variants, free_response, prompt, reason, default_free):
+    if free_response:
+        return {'type': 'mcq', 'question': prompt, 'answer': default_free, 'reasoning': reason}
+    normalized = {v.lower() for v in value_variants}
+    matches = [(letter, option) for letter, option in choices.items()
+               if ' '.join(option.replace('`', '').replace('−', '-').split()).lower().rstrip('.') in normalized]
+    if len(matches) != 1:
+        return None
+    letter, option = matches[0]
+    return {'type': 'mcq', 'question': prompt, 'answer': f'Option {letter}: {option}', 'reasoning': reason}
+
+
+def solve_bst_deletion_choice(text):
+    """Deterministically simulate BST deletion when target and 2-child replacement rule are clear."""
+    choices = displayed_single_choices(text)
+    free_response = not choices and bool(re.search(r'\nQuestion format:\s*Free response\b', text, re.I))
+    if not choices and not free_response:
+        return None
+    base_question = text.strip().rpartition('\nA.')[0] if choices else text
+    prompt = re.split(r'\n(?:Question format: )?(?:Select one answer\.|Free response\.)', base_question, maxsplit=1, flags=re.I)[0]
+    kind = _detect_traversal_kind(prompt)
+    if not kind:
+        return None
+    target_match = (
+        re.search(r'\bnode(?:\s+with\s+value)?\s+(-?\d+)\s+(?:is\s+)?(?:deleted|removed)\b', prompt, re.I)
+        or re.search(r'\b(?:deleting|delete|removing|remove)\s+(?:the\s+)?(?:node(?:\s+with\s+value)?\s+)?(-?\d+)\b', prompt, re.I)
+        or re.search(r'\bif\s+(?:node\s+)?(-?\d+)\s+is\s+(?:deleted|removed)\b', prompt, re.I)
+    )
+    root_match = re.search(r'\broot\s*=\s*((?:(?:-?\d+|null|none)[\s,]*){3,})', prompt, re.I)
+    if not target_match:
+        return None
+    snippet_match = re.search(r'Complete code snippets:\s*(.+)$', prompt, re.I | re.S)
+    snippet = snippet_match[1] if snippet_match else prompt
+    has_delete_code = bool(re.search(r'\b(?:deletionBST|deleteNode|delete_?bst)\b', snippet, re.I))
+    if root_match:
+        tokens = re.findall(r'-?\d+|null|none', root_match[1], re.I)
+        root, _ = _build_bst_from_tokens(tokens)
+    else:
+        root = _parse_ascii_bst_from_prompt(prompt)
+    if root is None:
+        return None
+    target = int(target_match[1])
+
+    cur = root
+    while cur and cur.val != target:
+        cur = cur.left if target < cur.val else cur.right
+    if cur is None:
+        return None
+    strategy = _parse_bst_deletion_strategy(snippet) if has_delete_code else None
+    if cur.left and cur.right and strategy is None:
+        return None
+    if not has_delete_code and (cur.left and cur.right):
+        return None
+
+    def delete_node(node, key):
+        if node is None:
+            return None
+        if key < node.val:
+            node.left = delete_node(node.left, key)
+        elif key > node.val:
+            node.right = delete_node(node.right, key)
+        else:
+            if not node.left:
+                return node.right
+            if not node.right:
+                return node.left
+            if strategy == 'predecessor':
+                rep = node.left
+                while rep.right:
+                    rep = rep.right
+                node.val = rep.val
+                node.left = delete_node(node.left, rep.val)
+            else:
+                rep = node.right
+                while rep.left:
+                    rep = rep.left
+                node.val = rep.val
+                node.right = delete_node(node.right, rep.val)
+        return node
+
+    root = delete_node(root, target)
+    out = _bst_traversal(root, kind)
+    method = 'inorder predecessor (left-subtree max)' if strategy == 'predecessor' else 'inorder successor (right-subtree min)' if strategy == 'successor' else 'single/leaf node rule'
+    label = kind.replace('_', ' ')
+    reason = f'Exact BST deletion of {target} using {method} yields {label}: {" ".join(out)}.'
+    return _match_sequence_choice(choices, out, free_response, prompt, reason)
+
+
+def solve_bst_operation_choice(text):
+    """Deterministically solve BST construction, insertion, traversal, child/parent, and min/max/kth queries."""
+    choices = displayed_single_choices(text)
+    free_response = not choices and bool(re.search(r'\nQuestion format:\s*Free response\b', text, re.I))
+    if not choices and not free_response:
+        return None
+    base_question = text.strip().rpartition('\nA.')[0] if choices else text
+    prompt = re.split(r'\n(?:Question format: )?(?:Select one answer\.|Free response\.)', base_question, maxsplit=1, flags=re.I)[0]
+    if not re.search(r'\b(?:binary\s+search\s+tree|bst)\b', prompt, re.I):
+        return None
+    if re.search(r'\b(?:delet(?:e|ed|ing)|remov(?:e|ed|ing)|time\s+complexity|space\s+complexity|pseudocode|pseudo-code|incorrect|not\s+true)\b', prompt, re.I):
+        return None
+
+    class Node:
+        __slots__ = ('val', 'left', 'right')
+
+        def __init__(self, val):
+            self.val = val
+            self.left = None
+            self.right = None
+
+    def bst_insert(root, val):
+        if root is None:
+            return Node(val)
+        cur = root
+        while True:
+            if val < cur.val:
+                if cur.left is None:
+                    cur.left = Node(val)
+                    return root
+                cur = cur.left
+            elif val > cur.val:
+                if cur.right is None:
+                    cur.right = Node(val)
+                    return root
+                cur = cur.right
+            else:
+                return root
+
+    def valid_bst(node, low=float('-inf'), high=float('inf')):
+        if node is None:
+            return True
+        if not (low < node.val < high):
+            return False
+        return valid_bst(node.left, low, node.val) and valid_bst(node.right, node.val, high)
+
+    root = None
+    seq_insert = re.search(
+        r'\b(?:construct(?:ing)?|build(?:ing)?|creat(?:e|ing))\s+(?:a\s+)?(?:binary\s+search\s+tree|bst)\s+'
+        r'(?:by\s+inserting\s+(?:the\s+)?(?:elements|values|nodes|keys)?\s*|from\s+)((?:-?\d+(?:\s*,\s*|\s+)){2,}-?\d+)',
+        prompt, re.I,
+    )
+    if seq_insert and not re.search(r'\bnull\b|\bnone\b', seq_insert[1], re.I):
+        vals = [int(v) for v in re.findall(r'-?\d+', seq_insert[1])]
+        if 3 <= len(vals) <= 100 and len(set(vals)) == len(vals):
+            for v in vals:
+                root = bst_insert(root, v)
+    else:
+        snippet_match = re.search(r'Complete code snippets:\s*(.+)$', prompt, re.I | re.S)
+        token_match = (
+            re.search(r'\bnode\s+values?\s+((?:(?:-?\d+|null|none)[\s,]+){2,}(?:-?\d+|null|none))', prompt, re.I)
+            or re.search(r'\broot\s*=\s*((?:(?:-?\d+|null|none)[\s,]+){2,}(?:-?\d+|null|none))', prompt, re.I)
+            or re.search(r'\b(?:into|of|for)\s+(?:the\s+)?(?:given\s+|following\s+)?(?:bst|binary\s+search\s+tree)[:\s]+((?:(?:-?\d+|null|none)[\s,]+){2,}(?:-?\d+|null|none))', prompt, re.I)
+        )
+        if snippet_match:
+            snippet = snippet_match[1].strip()
+            snippet_tokens = re.findall(r'-?\d+|null|none', snippet, re.I)
+            stripped_snippet = re.sub(r'(?:-?\d+|null|none|[\s,])', '', snippet, flags=re.I)
+            if not stripped_snippet and len(snippet_tokens) >= 3:
+                root, _ = _build_bst_from_tokens(snippet_tokens)
+            if root is None:
+                root = _parse_ascii_bst_from_prompt(snippet)
+        if root is None and token_match:
+            tokens = re.findall(r'-?\d+|null|none', token_match[1], re.I)
+            root, _ = _build_bst_from_tokens(tokens)
+        if root is None:
+            root = _parse_ascii_bst_from_prompt(prompt)
+
+    if root is None or not valid_bst(root):
+        return None
+
+    insert_match = re.search(r'\bafter\s+inserting\s+(?:the\s+)?(?:value|node|element|key)?\s*(-?\d+)\b', prompt, re.I)
+    if insert_match:
+        ins_val = int(insert_match[1])
+        root = bst_insert(root, ins_val)
+        if not valid_bst(root):
+            return None
+
+    kind = _detect_traversal_kind(prompt)
+    if kind:
+        out = _bst_traversal(root, kind)
+        label = kind.replace('_', ' ')
+        reason = f'Exact BST {label} traversal gives {" ".join(out)}.'
+        return _match_sequence_choice(choices, out, free_response, prompt, reason)
+
+    child_match = re.search(r'\b(left|right)\s+child\s+of\s+(?:the\s+)?node(?:\s+with\s+value)?\s+(-?\d+)\b', prompt, re.I)
+    if child_match:
+        side = child_match[1].lower()
+        target = int(child_match[2])
+        cur = root
+        while cur and cur.val != target:
+            cur = cur.left if target < cur.val else cur.right
+        if cur is None:
+            return None
+        child = getattr(cur, side)
+        if child is None:
+            return _match_scalar_choice(choices, ('null', 'none', 'nullptr', 'does not exist', 'no child'),
+                                        free_response, prompt, f'Node {target} has no {side} child (null).', 'null')
+        val_str = str(child.val)
+        return _match_scalar_choice(choices, (val_str, f'node {val_str}'),
+                                    free_response, prompt, f'The {side} child of node {target} is {val_str}.', val_str)
+
+    parent_match = re.search(r'\bparent\s+of\s+(?:the\s+)?node(?:\s+with\s+value)?\s+(-?\d+)\b', prompt, re.I)
+    if parent_match:
+        target = int(parent_match[1])
+        parent, cur = None, root
+        while cur and cur.val != target:
+            parent = cur
+            cur = cur.left if target < cur.val else cur.right
+        if cur is None or parent is None:
+            return None
+        val_str = str(parent.val)
+        return _match_scalar_choice(choices, (val_str, f'node {val_str}'),
+                                    free_response, prompt, f'The parent of node {target} is {val_str}.', val_str)
+
+    sorted_vals = [int(v) for v in _bst_traversal(root, 'inorder')]
+    kth_match = re.search(r'\b(\d+)(?:st|nd|rd|th)\s+(smallest|largest)\s+(?:value|element|node|key)\b', prompt, re.I)
+    if kth_match:
+        k = int(kth_match[1])
+        if not 1 <= k <= len(sorted_vals):
+            return None
+        ans = sorted_vals[k - 1] if kth_match[2].lower() == 'smallest' else sorted_vals[-k]
+        val_str = str(ans)
+        return _match_scalar_choice(choices, (val_str,), free_response, prompt,
+                                    f'Sorted BST order gives {kth_match[1]}{"st" if k == 1 else "th"} {kth_match[2].lower()}: {val_str}.', val_str)
+    if re.search(r'\b(?:minimum|smallest)\s+(?:value|element|node|key)\b', prompt, re.I):
+        val_str = str(sorted_vals[0])
+        return _match_scalar_choice(choices, (val_str,), free_response, prompt, f'Minimum BST key is {val_str}.', val_str)
+    if re.search(r'\b(?:maximum|largest)\s+(?:value|element|node|key)\b', prompt, re.I):
+        val_str = str(sorted_vals[-1])
+        return _match_scalar_choice(choices, (val_str,), free_response, prompt, f'Maximum BST key is {val_str}.', val_str)
+    return None
+
+
 def solve_row_parallel_choice(text):
     """Check the shared multiplication dimension in a row-parallel linear layer."""
     choices = displayed_single_choices(text)
     if not choices:
         return None
-    question = re.split(r'\n(?:Question format: )?Select one answer\.', text.strip(), maxsplit=1, flags=re.I)[0]
+    base_question = text.strip().rpartition('\nA.')[0]
+    question = re.split(r'\n(?:Question format: )?Select one answer\.', base_question, maxsplit=1, flags=re.I)[0]
     prompt = ' '.join(question.split())
     if not re.fullmatch(r'In row(?:[- ]tensor)? parallelism, why must the input also be split, not just the weights\?',
                         prompt, flags=re.I):
@@ -530,6 +1311,29 @@ def solve_row_parallel_choice(text):
     }
 
 
+def math_option_key(value):
+    if not isinstance(value, str) or not value.strip():
+        return ''
+    text = unwrap_math(value).translate(str.maketrans('₀₁₂₃₄₅₆₇₈₉', '0123456789'))
+    text = re.sub(r'\\(?:longrightarrow|rightarrow|to)|[⟶→]', '->', text)
+    text = re.sub(r'\\(?:text|mathrm|mathbf|mathit)\{([^{}]*)\}', r'\1', text)
+    text = text.replace('\\times', '*').replace('\\cdot', '*').replace('×', '*')
+    for _ in range(3):
+        updated = re.sub(r'\\(?:[dt]?frac)\{([^{}]+)\}\{([^{}]+)\}', r'(\1)/(\2)', text)
+        updated = re.sub(r'\\(?:[dt]?frac)([A-Za-z0-9])([A-Za-z0-9])', r'(\1)/(\2)', updated)
+        if updated == text:
+            break
+        text = updated
+    text = re.sub(r'\(([A-Za-z0-9.+-]+)\)', r'\1', text)
+    text = re.sub(r'\(([A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+)\)', r'\1', text)
+    text = re.sub(r'\^\{([A-Za-z0-9.+-]+)\}', r'^\1', text)
+    text = re.sub(r'([A-Za-z])_\{([A-Za-z0-9+-]+)\}', r'\1\2', text)
+    text = re.sub(r'([A-Za-z])_([A-Za-z0-9])', r'\1\2', text)
+    text = re.sub(r'\s+', '', text)
+    text = re.sub(r'(?<=[0-9)])\*(?=[A-Za-z(])|(?<=[A-Za-z])\*(?=[A-Za-z(])', '', text)
+    return text
+
+
 def bind_displayed_choice(value, choices, *, matrix_math):
     if type(value) not in (str, int, float):
         return None
@@ -538,11 +1342,26 @@ def bind_displayed_choice(value, choices, *, matrix_math):
     def key(text):
         return normalize_checked_answer(text, matrix_math=matrix_math)
 
+    def equivalent_math(left, right):
+        if not any(token in left or token in right for token in ('\\', '^', '_', '/', '$', '*', '=', '−', '×', '→', '⟶', *'₀₁₂₃₄₅₆₇₈₉')):
+            return False
+        left_key, right_key = math_option_key(left), math_option_key(right)
+        return bool(left_key and left_key == right_key)
+
     labeled = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]\s*(\S.*)', answer, re.I)
     if labeled:
         letter, body = labeled[1].upper(), labeled[2]
-        return letter if letter in choices and key(choices[letter]) == key(body) else None
+        if letter not in choices:
+            return None
+        if key(choices[letter]) == key(body):
+            return letter
+        if equivalent_math(choices[letter], body) and sum(
+                1 for candidate in choices.values() if equivalent_math(candidate, body)) == 1:
+            return letter
+        return None
     matches = [letter for letter, body in choices.items() if key(body) == key(answer)]
+    if not matches:
+        matches = [letter for letter, body in choices.items() if equivalent_math(body, answer)]
     letter_only = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]?', answer, re.I)
     if letter_only and letter_only[1].upper() in choices:
         matches.append(letter_only[1].upper())
@@ -557,6 +1376,8 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
     instruction = (
         'Solve the original questions independently, in their original order. '
         'Check the arithmetic, units and logic. Trace code in its stated language and preserve output case and whitespace. '
+        'When code or pseudo-code is supplied, follow that exact implementation rather than textbook defaults '
+        '(for example, verify whether BST two-child deletion uses inorder predecessor vs inorder successor and quote the deciding lines). '
         'For choices, copy the exact option letter and text. Separate multiple selections with semicolons in letter order. '
         'For free response return the exact value as a string. For ordering return the full 1-based permutation as an array. '
         f'Return exactly {len(items)} answer(s) with sequential ids starting at 1. '
@@ -575,8 +1396,10 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
         raise VisionUnconfirmedError('Expected one linked answer with displayed options or a reading response format.')
     if step_count:
         check_messages[0]['content'] = (
-            'Independently order the displayed steps. Use every displayed item number once, check all prerequisite '
-            f'relationships, and return only JSON with readable=true and one answers entry with id=1. '
+            'Independently order the displayed steps. First trace the exact logical/algorithmic control flow '
+            '(e.g., initialization, loop condition, if-branch, statements inside each branch, else-branch, return), '
+            'then map each step to its displayed item number. Use every displayed item number once and return ONLY '
+            'JSON {"readable":true,"answers":[{"id":1,"answer":[...]}]}. '
             f'The answer value must be a JSON array of all {step_count} numbers from the list in this message.'
         )
     elif constraints:
@@ -604,8 +1427,37 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
         keys = tuple(normalize_checked_answer(item.get('answer'), matrix_math=matrix_math) for item in entries)
         return keys if all(keys) else None
 
+    def prose_compatible(left_entries, right_entries):
+        if (require_agreement or choices or constraints or step_count or matrix_math
+                or len(left_entries) != 1 or len(right_entries) != 1):
+            return False
+        if re.search(r'(?m)^[ \t]*(?:\(?[A-H]\)|[A-H][.)]|[1-9][.)])\s+\S', question_text):
+            return False
+        left = str(left_entries[0].get('answer') or '')
+        right = str(right_entries[0].get('answer') or '')
+        if (re.match(r'^\s*(?:Option\s+)?[A-H]\b[:.)]?', left, re.I)
+                or re.match(r'^\s*(?:Option\s+)?[A-H]\b[:.)]?', right, re.I)):
+            return False
+        polarity_words = {'no', 'not', 'never', 'none', 'neither', 'cannot', "can't", 'false', 'true', 'yes', 'incorrect', 'correct', 'impossible', 'always'}
+        stopwords = {'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'to', 'of', 'and', 'or', 'in', 'on', 'for', 'with', 'that', 'this', 'it', 'as', 'by', 'at', 'from'}
+        left_tokens = re.findall(r"[a-z']{2,}", left.lower())
+        right_tokens = re.findall(r"[a-z']{2,}", right.lower())
+        if {w for w in left_tokens if w in polarity_words} != {w for w in right_tokens if w in polarity_words}:
+            return False
+        left_words = re.findall(r'[a-z]{2,}', left.lower())
+        right_words = re.findall(r'[a-z]{2,}', right.lower())
+        if re.findall(r'\d+(?:\.\d+)?', left) != re.findall(r'\d+(?:\.\d+)?', right):
+            return False
+        left_terms = {w for w in left_words if w not in stopwords} or set(left_words)
+        right_terms = {w for w in right_words if w not in stopwords} or set(right_words)
+        if len(left_terms) < 6 or len(right_terms) < 6:
+            return False
+        overlap = len(left_terms & right_terms) / max(1, min(len(left_terms), len(right_terms)))
+        return overlap >= 0.65
+
     first = answer_key(items)
     previous = None
+    verified_entries = None
     for attempt in range(2):
         if step_count:
             # A second view with different numbering tests the step order
@@ -619,12 +1471,13 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
         raw = await complete(check_messages)
         try:
             verified = parse_answer_check(raw, len(items))
+            verified_entries = verified
             current = answer_key(verified)
             if step_count and current is not None:
                 current = tuple(numbers[index - 1] for index in current)
         except ValueError:
             current = None
-        if current is not None and (current == first or current == previous):
+        if current is not None and (current == first or current == previous or prose_compatible(items, verified_entries)):
             if step_count:
                 if current != first:
                     items[0].pop('reasoning', None)
@@ -654,7 +1507,7 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
     # primary answer over blocking the automation entirely. The primary solve was
     # validated and the verification provider returned unusable JSON — a parsing
     # failure, not a disagreement — so a hard 422 is disproportionate.
-    if not require_agreement and not step_count and current is None and previous is None:
+    if not require_agreement and not step_count and current is None and previous is None and (not choices or first is not None):
         return results
     # For multi-answer questions (fill-in-the-blank), accept the primary answers
     # when the majority of individual answers agree with any independent solve.

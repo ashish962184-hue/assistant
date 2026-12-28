@@ -1,6 +1,6 @@
-/* Browser Assistant — transparent monochrome UI.
-   No fills, no blur, no gradients, no shadows. Structure comes from type,
-   spacing and 1px neutral rules, so the page stays visible through the panel. */
+/* Browser Assistant — high-contrast frosted monochrome UI.
+   Crisp translucent surfaces keep text legible over any webpage while adapting
+   automatically to light and dark page tones. */
 #assistant-root,
 #assistant-journal,
 #assistant-journal-countdown-badge,
@@ -8,9 +8,13 @@
 body.detached-panel,
 .assistant-popup {
     --ink: #111315;
-    --muted: #5b6167;
-    --line: rgb(17 19 21 / 20%);
-    --line-strong: rgb(17 19 21 / 45%);
+    --muted: #4b5259;
+    --line: rgb(17 19 21 / 16%);
+    --line-strong: rgb(17 19 21 / 32%);
+    --surface-bg: rgb(255 255 255 / 95%);
+    --card-bg: #ffffff;
+    --well-bg: #f3f5f8;
+    --panel-shadow: 0 12px 32px rgb(15 23 42 / 16%), 0 2px 6px rgb(15 23 42 / 8%);
     /* Legacy accent names, intentionally monochrome so no rule can tint. */
     --blue: var(--ink);
     --mint: var(--ink);
@@ -18,29 +22,36 @@ body.detached-panel,
     --amber: var(--muted);
     --edge: var(--line);
     --control-edge: var(--line-strong);
-    --surface: transparent;
-    --card: transparent;
-    --well: transparent;
-    --shell: transparent;
-    --primary: transparent;
-    --primary-hover: transparent;
-    --primary-ink: var(--ink);
+    --surface: var(--surface-bg);
+    --card: var(--card-bg);
+    --well: var(--well-bg);
+    --shell: var(--surface-bg);
+    --primary: var(--ink);
+    --primary-hover: #262a30;
+    --primary-ink: var(--card-bg);
     --correct: #15803d;
-    --shadow: none;
+    --shadow: var(--panel-shadow);
     --card-shadow: none;
     --ui-font: Inter, system-ui, -apple-system, sans-serif;
 }
 
-/* The surfaces are transparent, so the ink follows the page behind them.
+/* Adapt ink and frosted surface colors to match the page behind the panel.
    content.ts sets data-tone on every in-page surface after measuring it. */
 #assistant-root[data-tone="dark"],
 #assistant-journal[data-tone="dark"],
 #assistant-journal-countdown-badge[data-tone="dark"],
 #assistant-automation-notice[data-tone="dark"] {
     --ink: #f4f6f8;
-    --muted: #b8c0c7;
-    --line: rgb(255 255 255 / 26%);
-    --line-strong: rgb(255 255 255 / 55%);
+    --muted: #c2cad2;
+    --line: rgb(255 255 255 / 18%);
+    --line-strong: rgb(255 255 255 / 34%);
+    --surface-bg: rgb(20 24 30 / 95%);
+    --card-bg: #1a1f27;
+    --well-bg: #12161c;
+    --panel-shadow: 0 14px 36px rgb(0 0 0 / 48%), 0 2px 8px rgb(0 0 0 / 28%);
+    --primary: var(--ink);
+    --primary-hover: #e2e6eb;
+    --primary-ink: #111315;
     --correct: #5ee08f;
     color-scheme: dark;
 }
@@ -77,19 +88,27 @@ body.detached-panel,
 #assistant-journal,
 #assistant-journal-countdown-badge,
 .assistant-popup .popup-shell {
-    background: transparent;
+    background: var(--surface-bg);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: var(--panel-shadow);
     border: 1px solid var(--line-strong);
     color-scheme: light;
+}
+#assistant-root[data-tone="dark"] .assistant-tab,
+#assistant-journal[data-tone="dark"],
+#assistant-journal-countdown-badge[data-tone="dark"] {
+    color-scheme: dark;
 }
 #assistant-root .assistant-tab {
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    width: min(368px, calc(100vw - 24px));
+    width: min(400px, calc(100vw - 24px));
     min-height: 190px;
-    max-height: min(85dvh, 740px);
+    max-height: min(85dvh, 760px);
     padding: 14px;
-    border-radius: 20px;
+    border-radius: 18px;
     overflow: hidden;
     resize: vertical;
     pointer-events: auto;
@@ -126,7 +145,7 @@ body.detached-panel,
     flex: 0 0 auto;
     border: 1px solid var(--line-strong);
     border-radius: 9px;
-    background: transparent;
+    background: var(--well-bg);
     color: var(--ink);
     font: 750 12px/1 var(--ui-font);
     letter-spacing: -.04em;
@@ -138,7 +157,7 @@ body.detached-panel,
     border: 1px solid var(--line-strong);
     border-radius: 6px;
     padding: 2px 4px;
-    background: transparent;
+    background: var(--card-bg);
     color: var(--ink);
     font-size: 9px;
 }
@@ -190,7 +209,7 @@ body.detached-panel,
 
 #assistant-root :is(.assistant-mode-switcher, .assistant-qa-panel),
 .assistant-popup .popup-card {
-    background: transparent;
+    background: var(--well-bg);
     border: 1px solid var(--line);
     border-radius: 13px;
 }
@@ -213,13 +232,13 @@ body.detached-panel,
     cursor: pointer;
 }
 #assistant-root .mode-btn:hover:not(.active) {
-    background: transparent;
+    background: var(--card-bg);
     border-color: var(--line);
     color: var(--ink);
 }
 #assistant-root .mode-btn.active {
-    background: transparent;
-    border-color: var(--ink);
+    background: var(--card-bg);
+    border-color: var(--line-strong);
     color: var(--ink);
     font-weight: 800;
 }
@@ -233,7 +252,7 @@ body.detached-panel,
     box-sizing: border-box;
     border: 1px solid var(--control-edge);
     border-radius: 9px;
-    background: transparent;
+    background: var(--card-bg);
     color: var(--ink);
     font: 650 12px/1.25 var(--ui-font);
     cursor: pointer;
@@ -242,22 +261,21 @@ body.detached-panel,
 #assistant-root .assistant-btn { flex: 1; }
 #assistant-root .assistant-auto-btn { flex: 1; }
 #assistant-root .assistant-auto-btn.start { flex: 1.5; }
-#assistant-root :is(.assistant-btn:not(.secondary), .assistant-auto-btn.start),
-#assistant-journal button {
-    background: transparent;
-    border-color: var(--ink);
-    color: var(--ink);
+#assistant-root :is(.assistant-btn:not(.secondary), .assistant-auto-btn.start):not(:disabled),
+#assistant-journal button:not(:disabled) {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: var(--primary-ink);
     font-weight: 750;
 }
 #assistant-root :is(.assistant-btn:not(.secondary), .assistant-auto-btn.start):hover:not(:disabled),
 #assistant-journal button:hover:not(:disabled) {
-    background: transparent;
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    background: var(--primary-hover);
+    border-color: var(--primary-hover);
 }
 #assistant-root :is(.assistant-btn.secondary, .assistant-auto-btn:not(.start), .assistant-history-btn,
     .assistant-history-action, .assistant-history-item, .assistant-copy-btn, .assistant-icon-btn, .assistant-close):hover:not(:disabled) {
-    background: transparent;
+    background: var(--well-bg);
     border-color: var(--ink);
 }
 #assistant-root :is(.assistant-auto-btn.stop, .assistant-history-action.danger) {
@@ -265,7 +283,7 @@ body.detached-panel,
     border-color: var(--ink);
     font-weight: 750;
 }
-#assistant-root button:disabled,
+#assistant-root :is(button, .assistant-btn, .assistant-auto-btn):disabled,
 #assistant-journal button:disabled {
     background: transparent;
     border: 1px dashed var(--line-strong);
@@ -307,7 +325,7 @@ body.detached-panel,
     box-sizing: border-box;
     border: 1px solid var(--line);
     border-radius: 11px;
-    background: transparent;
+    background: var(--card-bg);
 }
 #assistant-root :is(.assistant-placeholder, .assistant-loading) {
     padding: 22px 12px;
@@ -330,7 +348,7 @@ body.detached-panel,
 #assistant-root .assistant-error {
     padding: 10px 12px;
     border-left: 3px solid var(--ink);
-    background: transparent;
+    background: var(--well-bg);
     color: var(--ink);
     font-size: 13px;
     font-weight: 650;
@@ -340,10 +358,10 @@ body.detached-panel,
 #assistant-root .assistant-provider-badge {
     display: inline-block;
     margin: 0 0 8px;
-    padding: 4px 8px;
+    padding: 4px 9px;
     border: 1px solid var(--line);
     border-radius: 999px;
-    background: transparent;
+    background: var(--well-bg);
     color: var(--muted);
     font: 700 10px/1.3 var(--ui-font);
     letter-spacing: .04em;
@@ -352,8 +370,8 @@ body.detached-panel,
 }
 #assistant-root .assistant-provider-badge.verified { color: var(--ink); }
 #assistant-root .assistant-answer { margin-bottom: 8px; padding: 12px; overflow-wrap: anywhere; }
-#assistant-root .assistant-question-text { margin-bottom: 6px; color: var(--ink); font-weight: 620; }
-#assistant-root .assistant-answer-text { color: var(--correct); font-weight: 800; }
+#assistant-root .assistant-question-text { margin-bottom: 6px; color: var(--ink); font-size: 13.5px; line-height: 1.5; font-weight: 620; }
+#assistant-root .assistant-answer-text { color: var(--correct); font-size: 14px; line-height: 1.5; font-weight: 800; }
 #assistant-root .assistant-reasoning { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
 #assistant-root .assistant-reasoning summary { color: var(--ink); font-size: 12px; cursor: pointer; }
 #assistant-root .assistant-reasoning-text {
@@ -364,9 +382,10 @@ body.detached-panel,
     white-space: pre-wrap;
     border: 1px solid var(--line);
     border-radius: 8px;
-    background: transparent;
-    color: var(--muted);
-    font-size: 12px;
+    background: var(--well-bg);
+    color: var(--ink);
+    font-size: 12.5px;
+    line-height: 1.5;
 }
 
 #assistant-root .assistant-code-container { margin-bottom: 8px; }
@@ -385,16 +404,16 @@ body.detached-panel,
 #assistant-root .assistant-copy-btn.copied { color: var(--ink); border-color: var(--ink); }
 #assistant-root :is(.assistant-code-approach, .assistant-code-complexity) { padding: 6px 10px 0; color: var(--muted); font-size: 12px; }
 #assistant-root .assistant-code-block {
-    margin: 8px 5px 5px;
+    margin: 8px 8px 8px;
     padding: 10px;
-    max-height: 240px;
+    max-height: 260px;
     overflow: auto;
     white-space: pre;
     border: 1px solid var(--line);
     border-radius: 8px;
-    background: transparent;
+    background: var(--well-bg);
     color: var(--ink);
-    font: 12px/1.55 "Cascadia Code", Consolas, monospace;
+    font: 12.5px/1.6 "Cascadia Code", Consolas, monospace;
     scrollbar-width: thin;
 }
 #assistant-root .assistant-code-block code { color: inherit; font: inherit; white-space: inherit; }
@@ -425,7 +444,7 @@ body.detached-panel,
     padding: 4px 8px;
     border: 1px solid var(--line);
     border-radius: 999px;
-    background: transparent;
+    background: var(--well-bg);
     color: var(--ink);
     font: 750 10px/1.2 var(--ui-font);
     overflow: hidden;
@@ -443,8 +462,25 @@ body.detached-panel,
 #assistant-root .assistant-qa-details dt { margin: 0 0 2px; color: var(--muted); font-size: 11px; font-weight: 600; }
 #assistant-root .assistant-qa-details dd { margin: 0; color: var(--ink); font-size: 12px; font-weight: 680; overflow-wrap: anywhere; }
 #assistant-root .assistant-qa-latest { margin: 0 0 9px; padding: 8px 9px; border-left: 2px solid var(--line-strong); color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
-#assistant-root .assistant-qa-latest.has-error { border-left-color: var(--ink); color: var(--ink); background: transparent; font-weight: 650; }
+#assistant-root .assistant-qa-latest.has-error { border-left-color: var(--ink); color: var(--ink); background: var(--well-bg); font-weight: 650; }
 #assistant-root .assistant-qa-latest:empty { display: none; }
+#assistant-root .assistant-qa-guide {
+    margin: 8px 0;
+    padding: 7px 9px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--well-bg);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.45;
+}
+#assistant-root .assistant-qa-guide summary { cursor: pointer; color: var(--ink); font-weight: 680; }
+#assistant-root .assistant-qa-guide ul,
+.assistant-popup .popup-guide { margin: 6px 0 0; padding-left: 16px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+#assistant-root .assistant-qa-guide li + li,
+.assistant-popup .popup-guide li + li { margin-top: 4px; }
+#assistant-root .assistant-qa-guide strong,
+.assistant-popup .popup-guide strong { color: var(--ink); }
 
 #assistant-journal {
     position: fixed;
@@ -587,7 +623,7 @@ body.assistant-popup {
     padding: 1px 5px;
     border: 1px solid var(--line);
     border-radius: 5px;
-    background: transparent;
+    background: var(--well-bg);
     color: var(--ink);
     white-space: nowrap;
     font: 600 11px/1.5 var(--ui-font);
@@ -640,7 +676,10 @@ body.assistant-popup {
     padding: 8px 12px;
     border: 1px solid var(--line-strong);
     border-radius: 8px;
-    background: transparent;
+    background: var(--surface-bg);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: var(--panel-shadow);
     color: var(--ink);
     font: 650 13px/1.5 system-ui, sans-serif;
     pointer-events: none;
@@ -653,7 +692,7 @@ body.assistant-popup {
 body.detached-panel {
     margin: 0;
     padding: 10px;
-    background: transparent;
+    background: var(--well-bg);
     color: var(--ink);
     font: 13px/1.5 Inter, system-ui, sans-serif;
 }
@@ -708,3 +747,172 @@ body.detached-panel {
 .detached-panel #assistant-journal select { padding: 5px; color: var(--ink); background: transparent; border: 1px solid var(--line-strong); }
 .detached-panel #assistant-journal button { margin-top: 8px; padding: 10px; }
 .detached-panel #assistant-journal [data-countdown] { margin: 8px 0; font-weight: 650; }
+
+/* Compact visible learning controls inside the normal extension toolbar popup. */
+body.assistant-popup { width: 380px; max-width: 100vw; }
+.assistant-popup .popup-shell { background: #f7f9fc; }
+.assistant-popup #workspace { background:#fff;color:#142232;border:1px solid #a2b2c4;border-radius:12px; }
+.assistant-popup.glass .popup-shell { background:linear-gradient(135deg,#c9e5ef,#e1e0fb); }
+.assistant-popup.glass #workspace { background:rgba(255,255,255,.72);border-color:#657c98;backdrop-filter:blur(8px); }
+.assistant-popup.glass .popup-card:not(#workspace) { background:rgba(255,255,255,.64);border:1px solid #7d93aa;border-radius:12px;backdrop-filter:blur(8px); }
+.assistant-popup #workspace * { box-sizing:border-box; }
+.assistant-popup #workspace .workspace-top { display:flex;justify-content:space-between;align-items:center;gap:6px; }
+.assistant-popup #workspace h2 { color:#142232;font-size:15px;margin:0; }
+.assistant-popup #workspace button { max-width:100%;padding:6px 8px;min-height:30px;color:#16334b;background:#e4edf5;border:1px solid #718da7;border-radius:6px;font:650 12px/1.3 var(--ui-font);cursor:pointer; }
+.assistant-popup #workspace button[aria-pressed="true"] {color:#fff;background:#244a69; }
+.assistant-popup #workspace button:disabled {opacity:.55;cursor:not-allowed; }
+.assistant-popup #workspace button:focus-visible,.assistant-popup #workspace textarea:focus-visible,.assistant-popup #workspace input:focus-visible {outline:2px solid #164f7c;outline-offset:2px; }
+.assistant-popup #workspace label { display:block;margin:8px 0 4px;font-weight:650;font-size:12px; }
+.assistant-popup #workspace .workspace-check { display:flex;align-items:center;gap:6px;margin:7px 0 3px;font-weight:500;cursor:pointer; }
+.assistant-popup #workspace .workspace-check input { flex:0 0 auto;margin:0; }
+.assistant-popup #workspace .workspace-tabs,.assistant-popup #workspace .workspace-actions { display:flex;gap:6px;flex-wrap:wrap;margin:8px 0; }
+.assistant-popup #workspace .workspace-tabs button {flex:1 1 auto; }
+.assistant-popup #workspace p {margin:5px 0;font-size:12px;overflow-wrap:anywhere; }
+.assistant-popup #workspace .workspace-hint {font-size:11px;color:#374d63; }
+.assistant-popup #workspace #workspace-mode {font-size:11px;font-weight:700;color:#193d60;background:#d9e9f8;padding:5px 7px;border-radius:6px; }
+.assistant-popup #workspace textarea,.assistant-popup #workspace pre { display:block;width:100%;padding:7px;border:1px solid #7b8fa3;border-radius:7px;background:#fff;color:#142232;font:12px/1.5 Consolas,monospace; }
+.assistant-popup #workspace textarea {resize:vertical; }
+.assistant-popup #workspace pre {margin:5px 0;min-height:27px;max-height:155px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere; }
+.assistant-popup #workspace input[type=range],.assistant-popup #workspace progress {width:100%;accent-color:#2d5c82; }
+.assistant-popup #workspace #open-learning-workspace {width:100%;margin-top:3px; }
+
+/* ── Screen / Code Capture bar & snip overlay ───────────────────────────── */
+#assistant-root .assistant-capture-bar {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 10px;
+}
+#assistant-root .assistant-capture-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 7px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    background: var(--card-bg);
+    color: var(--ink);
+    font: 12px/1.3 var(--ui-font);
+    user-select: text;
+}
+#assistant-root .assistant-capture-input:focus {
+    outline: 2px solid var(--ink);
+    outline-offset: 1px;
+}
+#assistant-root .assistant-capture-lang {
+    flex: 0 0 auto;
+    padding: 6px 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    background: var(--card-bg);
+    color: var(--ink);
+    font: 600 11px/1.3 var(--ui-font);
+}
+#assistant-root .assistant-capture-btn {
+    flex: 0 0 auto;
+    padding: 7px 11px;
+    font-size: 12px;
+}
+#assistant-snip-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483647;
+    background: rgb(15 23 42 / 24%);
+    cursor: crosshair;
+    user-select: none;
+}
+#assistant-snip-overlay .assistant-snip-hint {
+    position: fixed;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: rgb(17 19 21 / 88%);
+    color: #f8fafc;
+    font: 600 12px/1.3 Inter, system-ui, sans-serif;
+    pointer-events: none;
+    box-shadow: 0 6px 20px rgb(0 0 0 / 28%);
+}
+#assistant-snip-overlay .assistant-snip-box {
+    position: fixed;
+    border: 2px solid #ffffff;
+    box-shadow: 0 0 0 9999px rgb(15 23 42 / 35%), 0 0 0 1px rgb(17 19 21 / 65%);
+    background: transparent;
+    pointer-events: none;
+}
+#assistant-snip-overlay .assistant-snip-dims {
+    position: fixed;
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: rgb(17 19 21 / 88%);
+    color: #f8fafc;
+    font: 600 11px/1.2 Consolas, monospace;
+    pointer-events: none;
+}
+
+/* ── Stealth / Privacy-friendly UI ──────────────────────────────────────── */
+#assistant-root .assistant-icon-btn.active {
+    background: var(--ink);
+    color: var(--primary-ink);
+    border-color: var(--ink);
+}
+#assistant-root.assistant-stealth .assistant-tab {
+    opacity: 0.36;
+    box-shadow: none;
+    width: min(340px, calc(100vw - 24px));
+    padding: 10px;
+    border-radius: 12px;
+    transition: opacity 140ms ease;
+}
+#assistant-root.assistant-stealth .assistant-tab:hover,
+#assistant-root.assistant-stealth .assistant-tab:focus-within {
+    opacity: 0.92;
+}
+#assistant-root.assistant-stealth .assistant-tab.collapsed {
+    width: 34px;
+    height: 34px;
+    opacity: 0.28;
+    font-size: 12px;
+}
+#assistant-root.assistant-stealth .assistant-tab.collapsed:hover {
+    opacity: 0.85;
+}
+#assistant-root.assistant-stealth .assistant-build,
+#assistant-root.assistant-stealth .assistant-provider-badge {
+    display: none;
+}
+body.detached-panel.assistant-stealth {
+    opacity: 0.45;
+    transition: opacity 140ms ease;
+}
+body.detached-panel.assistant-stealth:hover,
+body.detached-panel.assistant-stealth:focus-within {
+    opacity: 0.95;
+}
+body.detached-panel.assistant-stealth .detached-toolbar {
+    padding: 4px 8px;
+    font-size: 11px;
+}
+#assistant-root .assistant-footer-bar {
+    display: flex;
+    gap: 6px;
+    padding-top: 8px;
+    margin-top: 8px;
+    border-top: 1px solid var(--line);
+}
+#assistant-root .assistant-footer-btn {
+    flex: 1 1 auto;
+    padding: 5px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: var(--well-bg);
+    color: var(--ink);
+    font: 600 11px/1.3 var(--ui-font);
+    cursor: pointer;
+}
+#assistant-root .assistant-footer-btn:hover {
+    border-color: var(--ink);
+}
+#assistant-root .assistant-footer-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}

@@ -2,7 +2,7 @@
 (function () {
     const visible = element => element.getClientRects().length > 0 && !element.closest('#assistant-root');
     const text = element => (element?.innerText || element?.textContent || '').trim();
-    const editorSelector = '.monaco-editor,.ace_editor,.CodeMirror,textarea[data-code-editor],textarea[name="code"],textarea[id="code"]';
+    const editorSelector = '.monaco-editor,.ace_editor,.CodeMirror,.cm-editor,textarea[data-code-editor],textarea[name="code"],textarea[id="code"]';
     let detectionError = '';
     let editorSequence = 0;
     const editorIds = new WeakMap();
@@ -20,7 +20,7 @@
             for (let scope = editor.parentElement; scope && scope !== doc.body; scope = scope.parentElement) {
                 if (editable.filter(candidate => scope.contains(candidate)).length !== 1) break;
                 const actions = [...scope.querySelectorAll('button,[role="button"]')].filter(visible);
-                if (actions.some(action => /^(run|run code|submit|submit code|submit solution)$/i.test(text(action)))) return true;
+                if (actions.some(action => /^(?:run|run code|run tests?|compile\s*(?:&|and)\s*test|test code|submit|submit code|submit solution|submit answer)$/i.test(text(action)))) return true;
             }
             return false;
         });
@@ -49,19 +49,22 @@
         }
         return null;
     }
-    const aliases = { python: 'python', python3: 'python', javascript: 'javascript', 'node.js': 'javascript', java: 'java', 'c++': 'cpp', cpp: 'cpp', c: 'c', 'c#': 'csharp', go: 'go', rust: 'rust', kotlin: 'kotlin', php: 'php', sql: 'sql' };
+    const aliases = { python: 'python', python3: 'python', pypy: 'python', pypy3: 'python', javascript: 'javascript', js: 'javascript', 'node.js': 'javascript', nodejs: 'javascript', typescript: 'typescript', ts: 'typescript', java: 'java', 'c++': 'cpp', cpp: 'cpp', c: 'c', 'c#': 'csharp', csharp: 'csharp', go: 'go', golang: 'go', rust: 'rust', kotlin: 'kotlin', php: 'php', sql: 'sql', mysql: 'sql', postgresql: 'sql', postgres: 'sql', sqlite: 'sql', sqlite3: 'sql' };
     function parseLanguage(label) {
         const value = String(label || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()
-            .replace(/^(?:selected )?language\s*:\s*/, '');
+            .replace(/^(?:selected\s+)?language\s*:\s*/, '')
+            .replace(/\s*\([^)]*\)\s*$/g, '')
+            .trim();
         // Portal dropdowns use both "JavaScript" and versioned Node.js
         // runtime names. Match the WHOLE label, not arbitrary page/code text.
         if (/^(?:javascript|js|node\.?js)(?:\s+v?\d+(?:\.\d+)*|\s*\(\s*(?:node\.?js\s*)?v?\d+(?:\.\d+)*\s*\)|\s*\(\s*node\.?js\s*\))?$/.test(value)) return 'javascript';
         if (/^javascript\s*\(\s*node\.?js\s+v?\d+(?:\.\d+)*\s*\)$/.test(value)) return 'javascript';
+        if (/^c\+\+\s*\d{2}$/.test(value)) return 'cpp';
         const name = value.replace(/\s*v?\d[\d.]*\s*$/, '').trim();
         return aliases[name] || null;
     }
     function findLanguage(doc, editor) {
-        const controls = [...doc.querySelectorAll('[data-code-language],select,[role="combobox"]')].filter(node => visible(node)
+        const controls = [...doc.querySelectorAll('[data-code-language],select,[role="combobox"],button[aria-haspopup="listbox"],[data-cy*="lang" i],[data-testid*="lang" i]')].filter(node => visible(node)
             && !node.closest('[role="listbox"],[role="option"],#assistant-root'));
         const selected = new Set(controls.map(control => parseLanguage(control.dataset.codeLanguage || control.selectedOptions?.[0]?.textContent || text(control))
             || parseLanguage(control.getAttribute('aria-label')) || parseLanguage(control.getAttribute('title'))).filter(Boolean));
@@ -82,7 +85,11 @@
         if (!editors.length) return unavailable(`CODE-EDITOR: No supported visible editor found (${doc.querySelectorAll('iframe').length} embedded frames).`);
         const editor = chooseEditor(editors, doc);
         if (!editor) return unavailable(`CODE-EDITORS: Found ${editors.length} visible editors, but no unique editable solution editor with Run/Submit controls.`);
-        const regions = [...doc.querySelectorAll('#codingQuestionInfoContainer,[data-coding-question],.problem-statement,.problem-description,[class*="problemDescription"],[class*="ProblemDescription"],[class*="questionDescription"],[class*="QuestionDescription"]')].filter(visible);
+        const regions = [
+            ...doc.querySelectorAll('#codingQuestionInfoContainer,[data-coding-question]'),
+            ...doc.querySelectorAll('[data-track-load="description_content"],#problem-statement,.problems_problem_content,.challenge-body-html,.problem-statement,.problem-description'),
+            ...doc.querySelectorAll('[class*="problemStatement" i],[class*="problemDescription" i],[class*="questionDescription" i],[class*="codingDescription" i]'),
+        ].filter(visible);
         const region = regions.find(element => !element.contains(editor)) || findDescription(doc, editor) || [...doc.querySelectorAll('main,article')].find(element => visible(element) && !element.contains(editor));
         if (!region || text(region).length < 20) return unavailable('CODE-DESCRIPTION: Editor found, but the problem description could not be identified.');
         const webProject = ['htmlEditor', 'cssEditor', 'javascriptEditor'].every(id => doc.getElementById(id)?.matches('.ace_editor'))
@@ -111,7 +118,7 @@
                     const candidate = text(sibling);
                     if (candidate.length >= 3 && candidate.length < 200 && !sectionLabel.test(candidate)
                         && !/description.*submissions/i.test(candidate)
-                        && !sibling.querySelector('input,textarea,pre,.ace_editor')) { title = candidate; break; }
+                        && !sibling.querySelector('input,textarea,pre,.ace_editor,.cm-editor')) { title = candidate; break; }
                 }
             }
         }
@@ -119,20 +126,28 @@
     }
     function getOnlineIdeQuestion(doc, location) {
         if (location.origin !== 'https://learning.ccbp.in'
-            || !/^\/question\/[a-f0-9-]{36}\/?$/i.test(location.pathname)) return null;
-        const description = doc.querySelector('#codingQuestionInfoContainer #mark-down')
-            || doc.querySelector('#codingQuestionInfoContainer');
+            || !/\/([a-f0-9-]{36})\/?$/i.test(location.pathname)) return null;
         const buttons = [...doc.querySelectorAll('button:not(:disabled),a[href],[role="button"]:not([aria-disabled="true"])')]
             .filter(node => visible(node) && /^open ide$/i.test(text(node)));
-        if (!description || !visible(description) || buttons.length !== 1) return null;
+        if (buttons.length !== 1) return null;
+        const descriptionCandidates = [
+            doc.querySelector('#codingQuestionInfoContainer #mark-down'),
+            doc.querySelector('#codingQuestionInfoContainer'),
+            doc.querySelector('#mark-down'),
+            ...doc.querySelectorAll('[data-coding-question],.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[role="tabpanel"]'),
+            doc.querySelector('main,article'),
+        ].filter(node => node && visible(node) && !node.contains(buttons[0]) && text(node).length >= 20);
+        const description = descriptionCandidates[0];
+        if (!description) return null;
         const requirements = text(description);
-        if (!/\bapp\.js\b/i.test(requirements) || !/\b(?:express|common\s*js|node\.?js)\b/i.test(requirements)) return null;
-        const title = text(description.querySelector('h1,h2')) || 'Node.js IDE assignment';
-        const panel = doc.querySelector('#codingQuestionInfoContainer');
-        const solved = [...panel.querySelectorAll('span,div')].some(node => !node.children.length && visible(node) && /^solved$/i.test(text(node)));
         const commands = new Set([...doc.querySelectorAll('code,span,div,p,input')]
             .filter(node => visible(node) && !description.contains(node))
             .map(node => (node.value || text(node)).match(/^ccbp\s+submit\s+([a-z0-9]{6,24})$/i)?.[1]).filter(Boolean));
+        if (!/\b(?:app\.js|express|common\s*js|node\.?js|mongoose|mongodb)\b/i.test(requirements) && commands.size !== 1) return null;
+        const titleNode = description.querySelector('h1,h2,h3,[class*="QuestionShortText-"]');
+        const title = text(titleNode) || 'Node.js IDE assignment';
+        const panel = doc.querySelector('#codingQuestionInfoContainer') || description;
+        const solved = [...panel.querySelectorAll('span,div')].some(node => !node.children.length && visible(node) && /^solved$/i.test(text(node)));
         return { title, text: requirements, button: buttons[0], solved, workspace: commands.size === 1 ? [...commands][0] : null };
     }
     function getSubmit(doc) {
@@ -176,5 +191,20 @@
             && /^description$/i.test(text(node)) && ![...node.children].some(child => /^description$/i.test(text(child))));
         return tabs.length === 1 ? tabs[0] : null;
     }
-    window.BrowserAssistantCoding = { getQuestion, getOnlineIdeQuestion, getSubmit, getResult, getFailureFeedback, getDescriptionTab, getDetectionError: () => detectionError };
+    function getNext(doc) {
+        const enabled = button => visible(button) && !button.disabled && button.getAttribute('aria-disabled') !== 'true';
+        const buttons = [...doc.querySelectorAll('button,[role="button"],a[href]')].filter(enabled)
+            .filter(button => /^next$/i.test(text(button)));
+        if (buttons.length !== 1) return null;
+        const candidate = buttons[0];
+        for (let scope = candidate.parentElement; scope && scope !== doc.body; scope = scope.parentElement) {
+            if (scope.querySelector('#assistant-root')) break;
+            const siblings = [...scope.querySelectorAll('button,[role="button"]')].filter(visible);
+            if (siblings.some(btn => /^(?:run|run code|run tests?|compile\s*(?:&|and)\s*test|submit|submit code|submit solution|submit answer)$/i.test(text(btn)))) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+    window.BrowserAssistantCoding = { getQuestion, getOnlineIdeQuestion, getSubmit, getNext, getResult, getFailureFeedback, getDescriptionTab, getDetectionError: () => detectionError };
 })();

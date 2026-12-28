@@ -20,7 +20,7 @@ test('temporary chart service failure recovers on the same question without subm
 });
 test('429 and network disconnect recover within three attempts',async()=>{
     let calls=0;const request=async()=>{
-        calls++;if(calls===1)throw Error('Local server is offline');
+        calls++;if(calls===1)throw Error('Cannot reach http://127.0.0.1:8000. Check the server URL in the extension popup.');
         return calls===2?{ok:false,status:429,data:{detail:'Rate limit'}}:success;
     };
     assert.equal(await setup().run(options(request)),success);assert.equal(calls,3);
@@ -102,4 +102,22 @@ test('error formatting retains validation details and redacts credentials',()=>{
     const helper=setup();
     assert.match(helper.failure({status:422,data:{detail:[{msg:'Question too large'}]}}).message,/Question too large/);
     assert.doesNotMatch(helper.failure({data:{detail:'API key gsk_exampleSecret'}}).message,/gsk_exampleSecret/);
+});
+test('502 rate-limit hint waits for the Groq reset before retrying',async()=>{
+    let calls=0,waited=0;
+    const limited={ok:false,status:502,data:{detail:{message:'All providers failed',errors:['Error code: 429 - Please try again in 11.79s.']}}};
+    const result=await setup().run(options(async()=>{
+        if (++calls===1) return limited;
+        assert.equal(waited,12000);
+        return success;
+    },{sleep:async ms=>{waited+=ms;}}));
+    assert.equal(result,success);
+    assert.equal(calls,2);
+});
+test('unconfirmed 422 retains suggested answer hint without hiding the message',()=>{
+    const helper=setup();
+    const err=helper.failure({status:422,data:{detail:{code:'answer_unconfirmed',message:'The independent solves could not agree on the displayed answer.',suggested_answer:'Option A: 1',suggested_reasoning:'Det = 1'}}});
+    assert.equal(err.code,'answer_unconfirmed');
+    assert.equal(err.suggestedAnswer,'Option A: 1');
+    assert.match(err.message,/Suggested answer \(unconfirmed\): Option A: 1/);
 });

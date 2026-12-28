@@ -158,14 +158,42 @@ function browserAssistantJournal(global) {
         if (countdown.textContent !== text) countdown.textContent = text;
     }
 
-    async function recordJournalConfirmation() {
-        if (!journalConfirmed && (controller.getState().completed === 1 || [...document.querySelectorAll('p,h1,h2,h3,[role=status],[role=alert]')].some(node =>
-            !node.closest('#assistant-root,#assistant-journal,[contenteditable]') && node.getClientRects().length &&
-            /^(?:journal (?:has been )?submitted successfully|journal submission successful)[.!]?$/i.test(node.textContent.trim())))) {
+    let manualSubmitAt = 0;
+
+    function isSubmittedConfirmationVisible() {
+        const confirmationPattern = /(?:journal|reflection|assessment|response)\s+(?:has\s+been\s+)?submitted(?:\s+successfully)?|(?:successfully|submission)\s+(?:submitted|successful|completed|received)|you\s+have\s+already\s+submitted\b/i;
+        for (const node of document.querySelectorAll('p,h1,h2,h3,h4,div,span,[role=status],[role=alert]')) {
+            if (node.closest('#assistant-root,#assistant-journal,[contenteditable],textarea,table') || !node.getClientRects().length) continue;
+            if (node.children.length > 2) continue;
+            const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+            if (text && text.length <= 240 && confirmationPattern.test(text)) return true;
+        }
+        const hasActionButtons = [...document.querySelectorAll('button')].some(b =>
+            !b.closest('#assistant-root,#assistant-journal') && b.getClientRects().length && !b.disabled
+            && /^(?:Start Assessment|Accept Terms to Start|Submit Journal)$/i.test((b.textContent || '').trim()));
+        if (!hasActionButtons && !fields(document) && remainingSeconds(document) === null) {
+            return [...document.querySelectorAll('p,span,div,[role=status]')].some(node =>
+                !node.closest('#assistant-root,#assistant-journal') && !node.children.length && node.getClientRects().length
+                && /^(?:submitted|completed|result\s+published)$/i.test((node.textContent || '').trim()));
+        }
+        return false;
+    }
+
+    async function recordJournalConfirmation(force = false) {
+        if (!journalConfirmed && (force || controller.getState().completed === 1 || isSubmittedConfirmationVisible())) {
+            journalConfirmed = true;
+            try { sessionStorage.removeItem(journalDeadlineKey); } catch {}
             try {
                 await global.chrome?.storage?.local.set({[`assistantJournalConfirmed:${journalPath}`]: true});
-                journalConfirmed = true;
-            } catch { /* Retry on the next tick while the confirmation is available. */ }
+                if (typeof global.chrome?.storage?.local.remove === 'function') {
+                    const data = await global.chrome.storage.local.get([countdownKey]);
+                    const keysToRemove = [journalDeadlineKey];
+                    if (data?.[countdownKey]?.path?.replace(/\/$/, '') === journalPath) keysToRemove.push(countdownKey);
+                    await global.chrome.storage.local.remove(keysToRemove);
+                }
+            } catch {
+                journalConfirmed = false;
+            }
         }
     }
 
@@ -211,6 +239,18 @@ function browserAssistantJournal(global) {
         if (!running && !button.disabled) button.click();
     };
     document.addEventListener('keydown', shortcutListener, true);
+    const submitClickListener = event => {
+        const rawTarget = event.target as {closest?: (selector: string) => HTMLElement | null} | null;
+        const target = typeof rawTarget?.closest === 'function' ? rawTarget.closest('button') : null;
+        if (!target || target.closest('#assistant-root,#assistant-journal')) return;
+        const label = (target.textContent || '').replace(/\s+/g, ' ').trim();
+        if (/^(?:Submit Journal|Confirm(?:\s+(?:Submission|Submit))?|Yes,?\s*Submit)$/i.test(label)) {
+            manualSubmitAt = Date.now();
+        } else if (/^Cancel$/i.test(label)) {
+            manualSubmitAt = 0;
+        }
+    };
+    document.addEventListener('click', submitClickListener, true);
     function notify() {
         document.dispatchEvent(new global.Event('assistant-journal-update'));
     }
@@ -344,14 +384,20 @@ function browserAssistantJournal(global) {
             if (run !== generation) return;
             const dialogs = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter(d => d.getClientRects().length);
             const confirm = dialogs.flatMap(d => [...d.querySelectorAll('button')]).filter(b => !b.disabled && /^(?:Confirm(?: Submission| Submit)?|Yes,? Submit|Submit Journal)$/i.test(b.textContent.trim()));
-            if (confirm.length === 1) confirm[0].click();
+            if (confirm.length === 1) {
+                confirm[0].click();
+                manualSubmitAt = Date.now();
+            } else if (!dialogs.some(d => [...d.querySelectorAll('button')].some(b => /^Cancel$/i.test((b.textContent || '').trim())))) {
+                manualSubmitAt = Date.now();
+            }
             await new Promise(resolve => setTimeout(resolve, 1200));
             if (run !== generation) return;
-            const page = document.body.cloneNode(true) as HTMLElement;
-            page.querySelector('#assistant-journal')?.remove();
-            status.textContent = /(?:journal|reflection)\s+(?:has been\s+)?submitted successfully|successfully submitted|submission successful/i.test(page.textContent)
+            const redirected = location.pathname.replace(/\/$/, '') !== journalPath;
+            const confirmedNow = redirected || isSubmittedConfirmationVisible();
+            status.textContent = confirmedNow
                 ? `${count} words. Submission confirmed by the page.`
                 : `${count} words filled; Submit clicked. Check the page for confirmation or any remaining dialog.`;
+            if (confirmedNow) void recordJournalConfirmation(true);
         } catch (error) { if (run === generation) {draft = null; filled = false; waitingForTimer = false; idleState = 'ERROR'; status.textContent = error.message;} }
         finally { if (run === generation) {submitting = false; if (!waitingForTimer) {running = false; global.BrowserAssistantJournalBusy = false; button.disabled = false;} notify();} }
     }
@@ -422,6 +468,7 @@ function browserAssistantJournal(global) {
     const timer = setInterval(() => {
         if (global.BrowserAssistantJournal?.current !== controller && global.BrowserAssistantJournal) {stopWatching(); return;}
         if (!document.contains(panel) || storageKey !== `assistantJournal:${location.pathname}`) {
+            if (manualSubmitAt && Date.now() - manualSubmitAt < 20000) void recordJournalConfirmation(true);
             draft = null; global.BrowserAssistantJournalBusy = false; stopWatching(); panel.remove(); return;
         }
         if (!info) refreshInfo();
@@ -441,6 +488,7 @@ function browserAssistantJournal(global) {
         clearInterval(timer);
         clockObserver?.disconnect();
         document.removeEventListener('keydown', shortcutListener, true);
+        document.removeEventListener('click', submitClickListener, true);
     }
 }
 if (typeof window !== 'undefined' && isSidusJournalOrigin(location.origin)) {
@@ -503,21 +551,56 @@ if (typeof window !== 'undefined' && isSidusJournalOrigin(location.origin) && !w
             clock.textContent = `Last journal · Estimated time left ${formatJournalTime(seconds)}`;
         }
     }
-    function loadJournalListClock(saved: unknown) {
-        lastDeadline = typeof saved === 'object' && saved !== null && 'deadline' in saved && typeof saved.deadline === 'number'
-            ? saved.deadline : undefined;
+    function loadJournalListClock(saved: unknown, data?: Record<string, unknown>) {
+        const entry = typeof saved === 'object' && saved !== null ? saved as Partial<AssistantJournalTimer> : null;
+        const path = typeof entry?.path === 'string' ? entry.path.replace(/\/$/, '') : '';
+        lastDeadline = (typeof entry?.deadline === 'number' && (!path || !data?.[`assistantJournalConfirmed:${path}`]))
+            ? entry.deadline : undefined;
         updateJournalListClock();
     }
+    async function syncCompletedJournalsFromList() {
+        if (!/^\/modules\/assessments\/assessments\/?$/.test(location.pathname) || !storage) return;
+        const terminalPaths = new Set<string>();
+        for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href*="/modules/reflective-journal/"]')) {
+            let path = '';
+            try { path = new URL(link.href, location.origin).pathname.replace(/\/$/, ''); } catch { continue; }
+            const row = link.closest('tr,[role="row"]');
+            if (!row || !path) continue;
+            const cells = [...row.querySelectorAll('*')];
+            const ongoing = cells.some(node => /^Ongoing$/i.test((node.textContent || '').trim()));
+            const terminal = cells.some(node => /^(?:Submitted|Result\s+published|Evaluated|Completed|Graded|Missed|Closed|Expired)$/i.test((node.textContent || '').trim()));
+            if (!ongoing && terminal) terminalPaths.add(path);
+        }
+        if (!terminalPaths.size) return;
+        try {
+            const data = await storage.get<AssistantJournalTimerData>();
+            const updates: Record<string, unknown> = {};
+            const removals: string[] = [];
+            for (const path of terminalPaths) {
+                if (!data?.[`assistantJournalConfirmed:${path}`]) updates[`assistantJournalConfirmed:${path}`] = true;
+                if (Object.hasOwn(data || {}, `assistantJournalTimer:${path}`)) removals.push(`assistantJournalTimer:${path}`);
+            }
+            const lastPath = typeof data?.assistantJournalTimer?.path === 'string'
+                ? data.assistantJournalTimer.path.replace(/\/$/, '') : '';
+            if (lastPath && terminalPaths.has(lastPath)) removals.push('assistantJournalTimer');
+            if (Object.keys(updates).length) await storage.set(updates);
+            if (removals.length && typeof storage.remove === 'function') await storage.remove(removals);
+        } catch {}
+    }
     storage?.onChanged?.addListener(changes => {
-        if (!Object.hasOwn(changes, 'assistantJournalTimer')) return;
+        if (!Object.keys(changes).some(key => key.startsWith('assistantJournalTimer') || key.startsWith('assistantJournalConfirmed:'))) return;
         clockChanged = true;
-        loadJournalListClock(changes.assistantJournalTimer.newValue);
+        void storage.get<AssistantJournalTimerData>().then(data => {
+            loadJournalListClock(data.assistantJournalTimer, data);
+        }).catch(() => {});
     });
-    void storage?.get('assistantJournalTimer').then(data => {
-        if (!clockChanged) loadJournalListClock(data.assistantJournalTimer);
+    void storage?.get<AssistantJournalTimerData>().then(data => {
+        if (!clockChanged) loadJournalListClock(data.assistantJournalTimer, data);
     }).catch(() => {});
+    void syncCompletedJournalsFromList();
     setInterval(() => {
         updateJournalListClock();
+        void syncCompletedJournalsFromList();
         if (/^\/modules\/reflective-journal\//.test(location.pathname) && !document.getElementById('assistant-journal')) browserAssistantJournal(window);
     }, 1000);
 }

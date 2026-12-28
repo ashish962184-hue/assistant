@@ -7,7 +7,7 @@ const {parseHTML}=require('linkedom');
 function snippetBackground() {
     let listener;
     const injections=[];
-    const ctx=vm.createContext({URL,importScripts(){},browserAssistantReadMcqSnippets(){},
+    const ctx=vm.createContext({URL,importScripts(){}, siteGranted: async()=>true, authorizeBrowserMessage:async()=>({allowed:true}),browserAssistantReadMcqSnippets(){},
         chrome:{alarms:{create(){},onAlarm:{addListener(){}}},
             runtime:{id:'ours',onInstalled:{addListener(){}},onMessage:{addListener(fn){listener=fn;}}},
             scripting:{executeScript:async options=>{injections.push(options);return [{result:{ok:true,sources:['full source including offscreen tail']}}];}}}});

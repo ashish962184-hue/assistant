@@ -108,6 +108,14 @@ class InterfaceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_starter_interface(correct.replace('solve','different').replace('main','different'), starter, language)
 
+    def test_python_starter_comments_do_not_corrupt_required_interface(self):
+        starter = 'class solution:\n    def heightOfBinaryTree(self, Node, root):\n        # Write your code here\n'
+        correct = 'class solution:\n    def heightOfBinaryTree(self, Node, root):\n        return 0 if root is None else 1 + max(0, 0)\n'
+        validate_starter_interface(correct, starter, 'python')
+        validate_starter_interface('def fmt(sep="#"):\n    return sep\n', 'def fmt(sep="#"):\n    # todo\n', 'python')
+        with self.assertRaises(ValueError):
+            validate_starter_interface('def fmt(sep=":"):\n    return sep\n', 'def fmt(sep="#"):\n    # todo\n', 'python')
+
 
 class PreSubmitQualityTests(unittest.IsolatedAsyncioTestCase):
     async def test_equivalent_count_subarrays_signature_goes_to_review_without_regeneration(self):
@@ -184,6 +192,7 @@ class PreSubmitQualityTests(unittest.IsolatedAsyncioTestCase):
     async def test_local_fallback_cannot_bypass_the_requested_review(self):
         reviewer=AsyncMock(return_value='{"verdict":"pass","issues":[]}')
         with patch.object(main,'try_groq',AsyncMock(side_effect=RuntimeError('unavailable'))), \
+             patch.object(main,'_gemini_keys',[]), \
              patch.object(main,'try_ollama',AsyncMock(return_value=result(CORRECT))), \
              patch.object(main,'try_independent_code_review',reviewer):
             response=await main.solve_questions(main.PageContent(text='Implement minimumBalls.',

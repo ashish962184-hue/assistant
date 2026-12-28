@@ -34,6 +34,7 @@ class CodingPayloadTests(unittest.IsolatedAsyncioTestCase):
                 await main.solve_questions(request)
         self.assertEqual(error.exception.status_code, 422)
         self.assertEqual(error.exception.detail['code'], 'answer_unconfirmed')
+        self.assertEqual(error.exception.detail['suggested_answer'], 'Hello')
         self.assertNotIn('results', error.exception.detail)
         self.assertEqual(provider.await_count, 2)
         local.assert_not_awaited()
@@ -44,7 +45,7 @@ class CodingPayloadTests(unittest.IsolatedAsyncioTestCase):
         local = AsyncMock(side_effect=[first, second])
         request = main.PageContent(text='Reorder ALL items.\n1. End loop\n2. Start loop\n3. Return value',
                                    url='http://localhost/test', practice_type='mcq', verify_answer=True)
-        with patch.object(main, 'TEXT_MODELS', []), patch.object(main, 'try_ollama', local):
+        with patch.object(main, 'TEXT_MODELS', []), patch.object(main, '_gemini_keys', []), patch.object(main, 'try_ollama', local):
             result = await main.solve_questions(request)
         self.assertTrue(result['answer_verified'])
         self.assertEqual(json.loads(json.loads(result['results'])[0]['answer']), [2, 1, 3])
@@ -92,6 +93,14 @@ class CodingPayloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('FOR MCQ QUESTIONS:', prompt)
         self.assertNotIn('"type": "mcq"', prompt)
         self.assertIn('"type": "code"', prompt)
+        self.assertIn('optimal time and space complexity', prompt)
+        self.assertIn('1000ms', main.build_code_review_prompt('[]', 'python'))
+        cpp_prompt = main.build_system_prompt('code', 'cpp')
+        self.assertIn('Morris', cpp_prompt)
+        self.assertIn('const &', cpp_prompt)
+        self.assertIn('O(1)', main.build_code_review_prompt('[]', 'cpp'))
+        self.assertIn('O(1)', main.build_vision_system_prompt('cpp'))
+        self.assertIn('O(1)', main.build_ollama_code_messages('Validate BST', 'http://localhost/q', 'cpp')[0]['content'])
 
     async def test_repair_feedback_after_12000_characters_is_preserved(self):
         generate = AsyncMock(return_value=json.dumps([{'type': 'code', 'code': 'print(0)'}]))
@@ -107,3 +116,30 @@ class CodingPayloadTests(unittest.IsolatedAsyncioTestCase):
                 await main.solve_questions(main.PageContent(text='x' * 60001, url='http://localhost/test', practice_type='code'))
         self.assertEqual(error.exception.status_code, 422)
         generate.assert_not_called()
+
+    def test_math_prompt_and_compact_ollama_text_messages(self):
+        math_prompt = main.build_system_prompt('math')
+        self.assertIn('MATH / APTITUDE', math_prompt)
+        self.assertNotIn('FOR CODING PROBLEMS:', math_prompt)
+        ollama_msgs = main.build_ollama_text_messages('x' * 8000, 'http://localhost/q', 'math')
+        self.assertLess(len(ollama_msgs[0]['content']), 600)
+        self.assertLess(len(ollama_msgs[1]['content']), 5100)
+
+    async def test_placeholder_no_question_answers_are_rejected_as_no_readable_question(self):
+        placeholder = json.dumps([{
+            'type': 'mcq',
+            'question': 'No MCQ questions were provided in the prompt.',
+            'reasoning': 'Only an assessment table was supplied.',
+            'answer': 'No answer applicable',
+        }])
+        provider = AsyncMock(side_effect=[placeholder, '[]'])
+        with patch.object(main, 'try_groq', provider), patch.object(main, 'TEXT_MODELS', ['primary']), \
+             patch.object(main, '_gemini_keys', []), patch.object(main, 'try_ollama', AsyncMock(return_value='[]')):
+            with self.assertRaises(HTTPException) as error:
+                await main.solve_questions(main.PageContent(
+                    text='Assessments\nMA113 Linear Algebra Essentials\nShowing 1-27 of 27 assessments',
+                    url='https://www.sidus.net/modules/assessments/assessments',
+                    practice_type='auto',
+                ))
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(error.exception.detail['code'], 'no_readable_question')

@@ -24,6 +24,8 @@ interface AssistantMessage {
     options?: string[];
     from?: number;
     to?: number;
+    paths?: string[];
+    replace?: boolean;
     workspace?: string;
     token?: string;
     code?: string;
@@ -145,6 +147,7 @@ interface AssistantCodeMirror {
 }
 interface AssistantMonacoModel {
     getValue(): string;
+    setValue?(code: string): void;
     getFullModelRange(): object;
     isDisposed?(): boolean;
     uri?: { toString(): string };
@@ -178,6 +181,7 @@ interface Window {
         getQuestion(doc: Document, location?: Location): any;
         getOnlineIdeQuestion(doc: Document, location?: Location): AssistantOnlineIdeQuestion;
         getSubmit(doc: Document, question?): HTMLElement;
+        getNext?(doc: Document): HTMLElement | null;
         getResult(doc: Document): string;
         getFailureFeedback(doc: Document): string;
         getDescriptionTab(doc: Document): HTMLElement;
@@ -189,9 +193,11 @@ interface Window {
         pageKey(doc: Document): string;
         pageRange(doc: Document): { start: number; end: number; total: number };
         getBackControl(doc: Document, listUrl: string): HTMLElement;
+        getPracticeHeaderBack?(doc: Document): HTMLElement | null;
         getSaveBeforeLeaving(doc: Document): HTMLElement;
         matchesQuestion(candidate, question, listUrl?: string): boolean;
         courseFilterStep(doc: Document, step?: string): any;
+        isCoursePracticeList?(doc: Document): boolean;
     };
     BrowserAssistantQuestionVisuals: {
         nodes(question): Element[];

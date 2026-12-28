@@ -1,3 +1,63 @@
+# Browser Assistant 2.9.41 (local)
+
+- Ask & Code is now available directly in the ordinary toolbar popup: switch between question and paced code preview (`10–60 WPM`, default `36 WPM`), with a visible normal/glass toggle (`Alt+Shift+G`), shortcut row (`⌥⇧G`), and cohesive translucent glass styling. The optional full-screen workspace remains.
+- General questions (`/ask`) now run configured local Ollama first with explicit opt-in Groq/Gemini cloud fallback and honest `attempted_providers` error reporting. Switching views or hiding/closing the workspace (`visibilitychange` / `pagehide`) pauses local preview playback automatically. No new website automation or assessment integration.
+
+# 2.9.40 (local workspace)
+
+- Added a visible Ask & Code Workspace for general questions via local Ollama with optional explicit cloud fallback, and adjustable read-only code playback with pause, resume, stop, and a glass appearance. No additional permissions or external-site automation.
+
+# 2.9.39
+
+- Fix QA Control getting stuck on `SOLVING` / timing out when Groq returns `403 Access denied` by adding fast Gemini (`GEMINI_API_KEY` / `GEMINI_MODEL`, default `gemini-3-flash-preview`) cloud fallback across `/solve`, `/solve-vision`, independent code review, and `/journal` before falling back to local Ollama.
+- Redact Gemini API keys (`AIza...`) in logs and sanitized HTTP error responses, and pass compact `ollama_messages` during Ollama answer verification instead of full cloud prompts.
+- Fix CSS specificity on `.assistant-auto-btn.start` and `.assistant-btn:not(.secondary)` so `▶ Start automation` renders clearly as disabled while automation is actively running (`SOLVING` / `DETECTING` / `SELECTING`).
+
+# 2.9.38
+
+- Fix Online IDE code replacement & paste verification on CCBP VS Code Web (`ide.ccbp.in`): include `keyCode`/`which`/`composed` on `Select All` + `Backspace`, safely fall back to truncating clean non-dirty entry files via `: > <entry>` when synthetic keybindings are ignored, and normalize `\u00a0` spaces + head/tail lines when verifying virtualized Monaco editors that scroll to the bottom.
+- Fix Online IDE automatic repair requests so broken prior attempts are sent as context (`text` + judge terminal failure output) rather than immutable `starter_code`, and guide Node/Express/Mongoose single-file solutions to initialize `mongoose.connect(...)` unconditionally at module load rather than inside `if (require.main === module)`.
+
+# 2.9.37
+
+- Replace starter or previous code safely inside Online IDE entry files (`server.js` / `app.js` / `index.js`) when running automation (`replace: true`) while preserving safety checks.
+- Verify Online IDE test results from the terminal, capture judge/syntax failure feedback automatically, repair failing solutions up to two times before stopping, and advance to the next coding practice question via `Next` or the practice list after all test cases pass.
+
+# 2.9.36
+
+- Surface live `WAITING_FOR_IDE` / `WAITING_FOR_IDE_GRADING` progress messages in QA Control instead of showing a generic `waiting for ide.`, query IDE tabs across windows when opened outside the current window, and support nested terminal directory prompts cleanly in `editor-bridge.ts`.
+
+# 2.9.35
+
+- Handle transient `Tabs cannot be edited right now` errors in `focusOnlineIde` and `runOnlineIde` by retrying tab activation instead of aborting Online IDE automation or opening duplicate IDE tabs, and select the active/latest tab cleanly when duplicate tabs share the same `(q_id, workspace)`.
+
+# 2.9.34
+
+- Support Online IDE workspaces that use `server.js`, `index.js`, or `main.js` (including Explorer tree items and collapsed project folders) instead of `app.js`, verifying the matching entry file's SHA-256 and running `node --check <entry> && ccbp submit <workspace>`.
+- Keep Online IDE solutions self-contained in the entry file, and surface IDE launch errors in QA Control state alongside the panel output.
+
+# 2.9.33
+
+- Clear completed Reflective Journal countdown timers immediately upon submission (including toast/banner messages, immediate post-submit redirects, and manual clicks) and reconcile completed (`Submitted` / `Result published` / `Missed`) rows directly from `/modules/assessments/assessments`.
+- Prune expired or confirmed journal timers from `chrome.storage.local` and add a dismiss (`×`) button to the bottom countdown overlay so any stale timer can be cleared in one click.
+
+# 2.9.32
+
+- Reject invented "No MCQ questions were provided" / "No answer applicable" placeholder answers in result validation, and explicitly instruct text and vision prompts to return `[]` on dashboards or assessment tables without real questions.
+- Stop `Scan (Text)` and `Scan (Vision)` from scraping or screenshotting Aurora Assessments lists and Reflective Journal pages when no quiz question is open, guiding the user directly to open a quiz or use `QA CONTROL` journal automation.
+
+# 2.9.31
+
+- Preserve inline code values and left-pane trees/inputs in MCQ snippet prompts instead of stripping them via `identityText`, and filter UI button boilerplate like "Select an option Clear Response" so generic portals capture the actual question stem.
+- Prevent weaker secondary text verifiers from overriding the primary reasoning model by breaking verification disagreements with a fresh blind solve on the primary model, reject malformed letter/text mismatches when verification parsing fails, and parse JSON wrapped in model reasoning prose cleanly.
+- Expand deterministic local BST solvers to handle deletion phrasings like "deleting node X" and tab-indented ASCII trees, plus BST insertion, traversals, child/parent queries, and min/max/kth elements without LLM option-letter hallucinations.
+
+# 2.9.30
+
+- Complete Online IDE Node.js/Mongoose practices in the IDE by activating the matching IDE tab and allowing flexible workspace prompt/path matching.
+- Support cross-site pages and question formats (CodeMirror 6, compiler/SQL language labels, card/short-answer forms, diagram auto-vision, prose verification, and a toolbar "Show assistant on this page" button).
+- Support `← Coding Practice` headers without `|`, advance directly via `Next` or reopen `Description` from `Submissions`, and add deterministic BST successor/predecessor ordering plus 2D ASCII BST deletion solvers.
+
 # 2.9.29
 
 - Add **Shift + 3** (⇧3): tick the correct answer for the question on screen without submitting it. The verified option(s) stay selected and no Submit, Next or quiz control is ever clicked. QA Control gains a **"Select answer only"** button, the popup lists the shortcut, and the separate panel window supports Shift + 3 and the mirrored button.

@@ -85,6 +85,7 @@ test('floating and separate panels in Chromium', {timeout: 120_000}, async t => 
     const profile = await mkdtemp(path.join(tmpdir(), 'browser-assistant-panel-'));
     const launchOptions = {
         channel: 'chromium',
+        ...(process.env.BROWSER_ASSISTANT_TEST_CHROME ? {executablePath:process.env.BROWSER_ASSISTANT_TEST_CHROME} : {}),
         headless: true,
         args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension],
     };
@@ -700,6 +701,7 @@ test('a completed workspace build updates the open panel without refreshing its 
         await writeFile(markerPath, JSON.stringify({version: original}));
         browser = await chromium.launchPersistentContext(profile, {
             channel: 'chromium', headless: true,
+            ...(process.env.BROWSER_ASSISTANT_TEST_CHROME ? {executablePath:process.env.BROWSER_ASSISTANT_TEST_CHROME} : {}),
             ignoreDefaultArgs: ['--disable-extensions'],
             args: ['--enable-unsafe-extension-debugging'],
         });

@@ -4,19 +4,32 @@ function mountJournalCountdown(signal: AbortSignal) {
     const storage = chrome.storage.local;
     const badge = document.createElement('div');
     badge.id = 'assistant-journal-countdown-badge';
+    const shadow = badge.attachShadow({mode: 'closed'});
+    const style = document.createElement('style');
+    style.textContent = 'button{pointer-events:auto;margin-left:8px;padding:0 5px;border:0;border-radius:999px;background:rgba(128,128,128,.22);color:inherit;font:inherit;line-height:1.2;cursor:pointer}button:hover{background:rgba(128,128,128,.38)}';
     const clock = document.createElement('span');
     clock.setAttribute('role', 'timer');
-    badge.attachShadow({mode: 'closed'}).append(clock);
+    const dismissButton = document.createElement('button');
+    dismissButton.type = 'button';
+    dismissButton.setAttribute('aria-label', 'Dismiss journal timers');
+    dismissButton.title = 'Dismiss journal timers (already completed)';
+    dismissButton.textContent = '×';
+    shadow.append(style, clock, dismissButton);
     let timers: AssistantJournalTimer[] = [];
     let tick: number | undefined;
     let revision = 0;
 
-    function getCountdownLabel() {
+    function getVisibleTimers() {
         const now = Date.now();
         const path = location.pathname.replace(/\/$/, '');
         const aurora = location.origin === 'https://sidus.net' || location.origin === 'https://www.sidus.net';
-        const visible = timers.filter(timer => timer.deadline > now
+        return timers.filter(timer => timer.deadline > now
             && (!aurora || (path.startsWith('/modules/reflective-journal/') && timer.path !== path)));
+    }
+
+    function getCountdownLabel() {
+        const now = Date.now();
+        const visible = getVisibleTimers();
         if (!visible.length) return '';
         const times = visible.map(timer => {
             const seconds = Math.ceil((timer.deadline - now) / 1000);
@@ -24,6 +37,15 @@ function mountJournalCountdown(signal: AbortSignal) {
         });
         return `${times.length === 1 ? 'Journal time left' : 'Journal times left'} ≈ ${times.join(' · ')}`;
     }
+
+    dismissButton.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const paths = getVisibleTimers().map(timer => timer.path);
+        timers = [];
+        renderCountdown();
+        void chrome.runtime.sendMessage({action: 'dismissJournalCountdowns', paths}).catch(() => {});
+    });
 
     function renderCountdown() {
         window.clearTimeout(tick);
@@ -102,9 +124,11 @@ function mountJournalCountdown(signal: AbortSignal) {
     let suppressNextClick = false;
 
     function clampPanelPosition(x, y) {
+        const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+        const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
         return {
-            x: Math.max(4, Math.min(window.innerWidth - root.offsetWidth - 4, x)),
-            y: Math.max(4, Math.min(window.innerHeight - root.offsetHeight - 4, y)),
+            x: Math.max(12, Math.min(viewportWidth - root.offsetWidth - 12, x)),
+            y: Math.max(12, Math.min(viewportHeight - root.offsetHeight - 12, y)),
         };
     }
 
@@ -275,8 +299,14 @@ function mountJournalCountdown(signal: AbortSignal) {
     let selectedMode = 'auto'; // 'auto', 'mcq', 'aptitude', 'code'
     let selectedTab = 'auto'; // 'auto', 'mcq', 'aptitude', 'code', 'qa'
     let isMinimalMode = false;
+    let isStealthMode = false;
+    let isPanicHidden = false;
+    let capturePromptText = '';
+    let captureLanguage = '';
+    let automationSpeed: 'human' | 'present' | 'instant' =
+        typeof chrome?.storage?.local?.get === 'function' ? 'human' : 'present';
     let lastResultSummary = "";
-    let isHidden = false;
+    let isHidden = true;
     let serverOnline = null; // null = unknown, true/false = checked
     let backendVersion = '';
     let isScanning = false;
@@ -308,7 +338,7 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     let panelToken = '';
     let floatingMinimal = false;
-    const panelControlSelector = 'button,select,textarea,summary';
+    const panelControlSelector = 'button,select,textarea,input,summary';
     const panelControls = new WeakMap<Element, string>();
     const panelDocumentId = crypto.randomUUID();
     let panelControlId = 0;
@@ -338,6 +368,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             const clone = copies[index];
             clone.setAttribute('data-panel-control', id);
             if (control instanceof HTMLTextAreaElement) clone.textContent = control.value;
+            if (control instanceof HTMLInputElement) clone.setAttribute('value', control.value);
             if (control instanceof HTMLSelectElement) {
                 clone.querySelectorAll('option').forEach((option, optionIndex) => {
                     option.toggleAttribute('selected', control.options[optionIndex].selected);
@@ -349,18 +380,9 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     function panelAction(request: AssistantMessage) {
         if (request.operation === 'vision') {void visionScan(); return {ok: true};}
-        if (request.operation === 'automation') {
-            toggleDirectAutomation();
-            return {ok: true};
-        }
-        if (request.operation === 'single') {
-            startSingleQuestionAutomation();
-            return {ok: true};
-        }
-        if (request.operation === 'selectOnly') {
-            startSelectAnswerAutomation();
-            return {ok: true};
-        }
+        if (request.operation === 'automation') {toggleDirectAutomation(); return {ok: true};}
+        if (request.operation === 'single') {startSingleQuestionAutomation(); return {ok: true};}
+        if (request.operation === 'selectOnly') {startSelectAnswerAutomation(); return {ok: true};}
         if (request.operation === 'journal') {
             if (window.BrowserAssistantJournal?.matches()) void window.BrowserAssistantJournal.start();
             return {ok: true};
@@ -373,7 +395,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (request.operation === 'click' && control.matches('button,summary')) {
             control.click();
         } else if (request.operation === 'value' && typeof request.value === 'string' && request.value.length <= 20000
-            && (control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement)) {
+            && (control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement || control instanceof HTMLInputElement)) {
             if (control instanceof HTMLSelectElement && ![...control.options].some(option => option.value === request.value)) {
                 return {error: 'That choice is no longer available.'};
             }
@@ -470,6 +492,15 @@ function mountJournalCountdown(signal: AbortSignal) {
         return (value || '').replace(/\s+/g, ' ').trim();
     }
 
+    function normalizeQuestionPrompt(value) {
+        if (!value || !String(value).includes('\n')) return normalizeAutomationText(value);
+        return String(value)
+            .replace(/\r\n?/g, '\n')
+            .replace(/ +\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+    }
+
     function questionSignature(questionText, options) {
         return `${normalizeAutomationText(questionText)}|${options.map(option => normalizeAutomationText(option.text)).join('|')}`;
     }
@@ -511,7 +542,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             ]) };
         }
         if (question.type !== 'short-answer' && question.options.length < 2) return null;
-        return { ...question, text: normalizeAutomationText(question.text), options: question.options.map((option, index) => ({
+        return { ...question, text: normalizeQuestionPrompt(question.text), options: question.options.map((option, index) => ({
             ...option, index, text: normalizeAutomationText(option.text),
         })), signature: questionSignature(question.identityText || question.text, question.options)
             + (window.BrowserAssistantQuestionVisuals?.nodes(question).length ? `|visual:${window.BrowserAssistantQuestionVisuals.fingerprint(question)}` : '') };
@@ -614,18 +645,52 @@ function mountJournalCountdown(signal: AbortSignal) {
             return /^O[ \t]*\([A-Za-z0-9 \t+*/^().-]+\)$/.test(expression)
                 ? expression.replace(/[ \t]+/g, ' ').replace(/ *([()+*/^.-]) */g, '$1') : '';
         };
-        const matrixSyntax = /\\begin\{(?:[bpBvV]?matrix|smallmatrix)\}/;
+        const matrixSyntax = /\\begin\{(?:[bpBvV]?matrix|smallmatrix)\}|\[\s*\[[^\[\]]+\](?:\s*,\s*\[[^\[\]]+\])*\s*\]/;
         const matrixQuestion = matrixSyntax.test(question.text ?? '') || question.options.some(option => matrixSyntax.test(option.text));
         const matrixKey = (value: string) => {
             const text = value.trim().replace(/^\${1,2}|\${1,2}$/g, '')
-                .replace(/^\\[\[(]|\\[\])]$/g, '').trim().replace(/−/g, '-');
+                .replace(/^\\[\[(]|\\[\])]$/g, '').trim()
+                .replace(/\\left\s*([[({|])|\\right\s*([\])}|])/g, '$1$2')
+                .replace(/\\[,;:!]/g, ' ').trim().replace(/−/g, '-');
             const latex = /^\\begin\{([bpBvV]?matrix|smallmatrix)\}([\s\S]*?)\\end\{\1\}$/.exec(text);
             const array = /^\[\s*(\[[^\[\]]+\](?:\s*,\s*\[[^\[\]]+\])*)\s*\]$/.exec(text);
             const rows = latex ? latex[2].split(/\\\\/).map(row => row.split('&'))
                 : array ? [...array[1].matchAll(/\[([^\[\]]+)\]/g)].map(row => row[1].split(',')) : [];
-            const cells = rows.map(row => row.map(cell => cell.trim()));
+            const cells = rows.map(row => row.map(cell => {
+                const rawCell = cell.trim().replace(/^\+/, '');
+                if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(rawCell)) return '';
+                const num = Number(rawCell);
+                return Object.is(num, -0) ? '0' : String(num);
+            }));
             return cells.length && cells.every(row => row.length === cells[0].length
-                && row.every(cell => /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(cell))) ? JSON.stringify(cells) : '';
+                && row.every(cell => Boolean(cell))) ? JSON.stringify(cells) : '';
+        };
+        const mathOptionKey = (value: string) => {
+            if (!value.trim()) return '';
+            const subDigits = {'₀':'0','₁':'1','₂':'2','₃':'3','₄':'4','₅':'5','₆':'6','₇':'7','₈':'8','₉':'9'};
+            let text = value.trim().replace(/^\${1,2}|\${1,2}$/g, '')
+                .replace(/^\\[\[(]|\\[\])]$/g, '').trim()
+                .replace(/\\left\s*([\[({|])|\\right\s*([\])}|])/g, '$1$2')
+                .replace(/\\[,;:!]/g, ' ').trim().replace(/−/g, '-')
+                .replace(/[₀-₉]/g, ch => subDigits[ch] || ch)
+                .replace(/\\longrightarrow|\\rightarrow|\\to|⟶|→/g, '->')
+                .replace(/\\(?:text|mathrm|mathbf|mathit)\{([^{}]*)\}/g, '$1')
+                .replace(/\\times|\\cdot|×/g, '*');
+            for (let pass = 0; pass < 3; pass++) {
+                const updated = text
+                    .replace(/\\(?:[dt]?frac)\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)')
+                    .replace(/\\(?:[dt]?frac)([A-Za-z0-9])([A-Za-z0-9])/g, '($1)/($2)');
+                if (updated === text) break;
+                text = updated;
+            }
+            text = text.replace(/\(([A-Za-z0-9.+-]+)\)/g, '$1')
+                .replace(/\(([A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+)\)/g, '$1')
+                .replace(/\^\{([A-Za-z0-9.+-]+)\}/g, '^$1')
+                .replace(/([A-Za-z])_\{([A-Za-z0-9+-]+)\}/g, '$1$2')
+                .replace(/([A-Za-z])_([A-Za-z0-9])/g, '$1$2')
+                .replace(/\s+/g, '')
+                .replace(/([0-9)])\*(?=[A-Za-z(])|([A-Za-z])\*(?=[A-Za-z(])/g, '$1$2');
+            return text;
         };
         const matchesOption = (option: string, candidate: string) => {
             if (normalize(option) === normalize(candidate)) return true;
@@ -635,9 +700,14 @@ function mountJournalCountdown(signal: AbortSignal) {
             const printedLabel = /^\s*(?:option\s+|q(?:uestion)?\s*)?(?:[a-z]|\d{1,2})\s*[:.)-]\s+/i;
             const bare = (value: string) => value.replace(printedLabel, '').trim();
             const bareOption = bare(option);
-            if (bareOption && bareOption === bare(candidate)) return true;
+            const bareCandidate = bare(candidate);
+            if (bareOption && bareOption === bareCandidate) return true;
             const complexity = complexityKey(option);
             if (complexity && complexity === complexityKey(candidate)) return true;
+            if (/[\\^_/*$=−×→⟶₀-₉]/.test(bareOption) || /[\\^_/*$=−×→⟶₀-₉]/.test(bareCandidate)) {
+                const optMath = mathOptionKey(bareOption);
+                if (optMath && optMath === mathOptionKey(bareCandidate)) return true;
+            }
             const matrix = matrixQuestion && matrixKey(option);
             return Boolean(matrix && matrix === matrixKey(candidate));
         };
@@ -660,6 +730,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     function updateAutomationUI() {
         if (disposed) return;
         updateDirectRun();
+        void pushOverlayState();
         const status = document.getElementById('assistant-automation-status');
         const statusBadge = document.getElementById('assistant-automation-state');
         const page = document.getElementById('assistant-automation-page');
@@ -703,7 +774,8 @@ function mountJournalCountdown(signal: AbortSignal) {
         const context = getAutomationContext();
         const authorized = context.mode === 'FULL';
         const readableQuestion = authorized ? getAuthorizedQuestion(context) : null;
-        const currentQuestion = automation.batch?.title || (automation.running && automation.codingQuestionText)
+        const currentQuestion = automation.batch?.title
+            || (automation.running && (!readableQuestion || readableQuestion.type === 'code') && automation.codingQuestionText)
             || readableQuestion?.text || '';
         const pageName = authorized ? context.target.id : window.location.hostname;
         const deferred = automation.deferredQuestions?.size ?? 0;
@@ -721,7 +793,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (question) question.textContent = currentQuestion || '—';
         if (progress) progress.textContent = deferred ? `${automation.completed} completed · ${deferred} deferred` : `${automation.completed} / —`;
         if (latest) {
-            const reviewing = ['WAITING_FOR_REVIEW', 'DEFERRING_QUESTION', 'REVIEW_NEEDED'].includes(automation.state);
+            const reviewing = ['WAITING_FOR_REVIEW', 'DEFERRING_QUESTION', 'REVIEW_NEEDED', 'WAITING_FOR_IDE', 'WAITING_FOR_IDE_GRADING'].includes(automation.state);
             latest.textContent = automation.error
                 ? reviewing ? automation.error : `⚠ ${automation.error}`
                 : authorized
@@ -748,6 +820,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (window.BrowserAssistantJournal?.matches()) {window.BrowserAssistantJournal.stop(); updateAutomationUI(); return;}
         try { sessionStorage.removeItem('browserAssistantCodingBatch'); } catch { /* Stop must work when site storage is blocked. */ }
         automation.batch = null;
+        automation.codingQuestionText = '';
         automation.runId += 1;
         automation.running = false;
         automation.paused = false;
@@ -963,6 +1036,121 @@ function mountJournalCountdown(signal: AbortSignal) {
         return null;
     }
 
+    async function humanPacePause(runId: number, baseMs = 1800): Promise<boolean> {
+        if (automationSpeed !== 'human') return true;
+        const step = 150;
+        let elapsed = 0;
+        while (elapsed < baseMs) {
+            if (!automation.running || automation.runId !== runId) return false;
+            if (!(await waitWhilePaused(runId))) return false;
+            await new Promise(resolve => setTimeout(resolve, Math.min(step, baseMs - elapsed)));
+            elapsed += step;
+        }
+        return automation.running && automation.runId === runId;
+    }
+
+    async function writeCodeWithSpeed(
+        selector: string | null,
+        initialValue: string,
+        targetCode: string,
+        webProject: boolean,
+        runId: number,
+        active: () => boolean,
+    ) {
+        if (automationSpeed !== 'human' || webProject || typeof targetCode !== 'string' || targetCode.length <= 4) {
+            return safeSendMessage({
+                action: 'codingEditor',
+                operation: webProject ? 'writeProject' : 'write',
+                selector,
+                expected: initialValue,
+                value: targetCode,
+            });
+        }
+        // Preserve all matching starter lines via LCS so existing code is never wiped out.
+        const oldLines = initialValue.split('\n');
+        const newLines = targetCode.split('\n');
+        const m = oldLines.length;
+        const n = newLines.length;
+        const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+        const linesMatch = (a: string, b: string) => (a.trim() !== '' || b.trim() !== '') ? a.trim() === b.trim() : a === b;
+        for (let i = m - 1; i >= 0; i--) {
+            for (let j = n - 1; j >= 0; j--) {
+                dp[i][j] = linesMatch(oldLines[i], newLines[j])
+                    ? 1 + dp[i + 1][j + 1]
+                    : Math.max(dp[i + 1][j], dp[i][j + 1]);
+            }
+        }
+        type EditOp = { kind: 'keep' | 'del' | 'ins'; line: string };
+        const ops: EditOp[] = [];
+        let oi = 0, nj = 0;
+        while (oi < m && nj < n) {
+            if (linesMatch(oldLines[oi], newLines[nj])) {
+                ops.push({ kind: 'keep', line: oldLines[oi] });
+                oi++; nj++;
+            } else if (dp[oi + 1][nj] >= dp[oi][nj + 1]) {
+                ops.push({ kind: 'del', line: oldLines[oi] });
+                oi++;
+            } else {
+                ops.push({ kind: 'ins', line: newLines[nj] });
+                nj++;
+            }
+        }
+        while (oi < m) ops.push({ kind: 'del', line: oldLines[oi++] });
+        while (nj < n) ops.push({ kind: 'ins', line: newLines[nj++] });
+
+        // Build active buffer: initially all 'keep' and 'del' lines, then apply 'del'/'ins' in order.
+        const buffer: string[] = ops.filter(op => op.kind !== 'ins').map(op => op.line);
+        let current = buffer.join('\n');
+        let lineIdx = 0;
+
+        for (const op of ops) {
+            if (op.kind === 'keep') {
+                lineIdx++;
+                continue;
+            }
+            if (op.kind === 'del') {
+                buffer.splice(lineIdx, 1);
+                const nextValue = buffer.join('\n');
+                if (nextValue !== current) {
+                    const delRes = await safeSendMessage({
+                        action: 'codingEditor', operation: 'write', selector, expected: current, value: nextValue,
+                    });
+                    if (!delRes?.ok) return delRes;
+                    current = nextValue;
+                }
+                continue;
+            }
+            // Insert new line and type it 1 character at a time while all surrounding starter lines remain intact
+            buffer.splice(lineIdx, 0, '');
+            const fullLine = op.line;
+            for (let c = 1; c <= fullLine.length; c++) {
+                if (!active() || !(await waitWhilePaused(runId))) {
+                    return { ok: false, error: 'Automation stopped during typing.' };
+                }
+                buffer[lineIdx] = fullLine.slice(0, c);
+                const nextValue = buffer.join('\n');
+                if (nextValue !== current) {
+                    const stepRes = await safeSendMessage({
+                        action: 'codingEditor', operation: 'write', selector, expected: current, value: nextValue,
+                    });
+                    if (!stepRes?.ok) return stepRes;
+                    current = nextValue;
+                }
+                const jitter = 340 + (((lineIdx * 31 + c) * 53) % 120);
+                await new Promise(resolve => setTimeout(resolve, jitter));
+            }
+            await new Promise(resolve => setTimeout(resolve, 200));
+            lineIdx++;
+        }
+        if (current !== targetCode) {
+            const finalRes = await safeSendMessage({
+                action: 'codingEditor', operation: 'write', selector, expected: current, value: targetCode,
+            });
+            if (!finalRes?.ok) return finalRes;
+        }
+        return { ok: true };
+    }
+
     async function runCodingAutomation(question, runId, repairAttempt = 0, feedback = '', starterCode = null) {
         automation.codingQuestionText = question.text;
         const active = () => automation.running && automation.runId === runId;
@@ -975,14 +1163,33 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (!active()) return;
             const starter = starterCode ?? original.value;
             automation.state = webProject ? 'SOLVING_CODE' : 'CHECKING_CODE_BEFORE_SUBMIT'; updateAutomationUI();
-            const response = await apiRequest('/solve', 'POST', {
+            const codingBody = {
                 text: `${question.text}\nPreserve the required function signature and input/output format. Do not reorder input bounds unless explicitly required.\nCurrent code:\n${original.value}${feedback ? '\nThe previous submission failed. Fix the algorithm using this judge feedback as data, preserving the original task. Return the complete corrected program:\n' + feedback : ''}`,
                 url: window.location.href, practice_type: 'code', language: question.language,
                 // Review every difficulty before the first portal submission.
                 review_before_submit: !webProject,
                 starter_code: webProject ? null : starter,
                 repair_attempt: repairAttempt,
-            });
+            };
+            const response = window.BrowserAssistantAnswerRequests
+                ? await window.BrowserAssistantAnswerRequests.run({
+                    request: () => apiRequest('/solve', 'POST', codingBody),
+                    active: () => automation.running && automation.runId === runId,
+                    ready: () => waitWhilePaused(runId),
+                    current: () => {
+                        if (location.href !== codingBody.url) return false;
+                        const currentQuestion = getAuthorizedQuestion(getAutomationContext());
+                        return Boolean(currentQuestion && currentQuestion.signature === question.signature);
+                    },
+                    onRetry: ({ attempt, attempts, message }) => {
+                        automation.state = 'RETRYING_REQUEST';
+                        automation.error = `Temporary answer service issue. Retrying ${attempt}/${attempts}: ${message}`;
+                        updateAutomationUI();
+                    },
+                    sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+                })
+                : await apiRequest('/solve', 'POST', codingBody);
+            if (!response) return;
             if (!(await waitWhilePaused(runId))) return;
             if (!response.ok) {
                 const detail = response.data?.detail;
@@ -1009,9 +1216,12 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (!refreshed?.ok || refreshed.value !== original.value) throw new Error('Starter code changed while generating the solution. Restart to use the current code.');
             if (getAuthorizedQuestion()?.signature !== question.signature) throw new Error('Question changed before code insertion.');
             automation.state = 'FILLING_CODE'; updateAutomationUI();
-            const filled = await safeSendMessage({ action: 'codingEditor', operation: webProject ? 'writeProject' : 'write', selector: question.editorSelector, expected: original.value, value: code });
+            const filled = typeof writeCodeWithSpeed === 'function'
+                ? await writeCodeWithSpeed(question.editorSelector, original.value, code, webProject, runId, active)
+                : await safeSendMessage({ action: 'codingEditor', operation: webProject ? 'writeProject' : 'write', selector: question.editorSelector, expected: original.value, value: code });
             if (!active()) return;
             if (!filled?.ok) throw new Error(filled?.error || 'Code insertion failed.');
+            if (typeof humanPacePause === 'function' && !(await humanPacePause(runId, 1500))) return;
             if (!(await waitWhilePaused(runId))) return;
             const verified = await read();
             if (!active()) return;
@@ -1088,17 +1298,20 @@ function mountJournalCountdown(signal: AbortSignal) {
         catch { return ''; }
     }
 
-    function rememberCompletedCodingQuestion(batch) {
+    function rememberCompletedCodingQuestion(batch, fallbackUrl = '') {
         batch.done ||= [];
         batch.doneUrls ||= [];
         if (batch.title && !batch.done.includes(batch.title)) batch.done.push(batch.title);
-        const path = codingQuestionPath(batch.questionUrl, batch.listUrl);
+        const baseUrl = batch.listUrl || fallbackUrl || location.href;
+        const path = codingQuestionPath(batch.questionUrl || fallbackUrl, baseUrl);
         if (path && !batch.doneUrls.includes(path)) batch.doneUrls.push(path);
     }
 
     function wasCompletedCodingQuestion(batch, row) {
-        const titleSeen = (batch.done || []).includes(row.title);
-        const rowPath = codingQuestionPath(row.href, batch.listUrl);
+        const norm = value => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const rowTitle = norm(row.title);
+        const titleSeen = Boolean(rowTitle && (batch.done || []).some(item => norm(item) === rowTitle));
+        const rowPath = codingQuestionPath(row.href, batch.listUrl || location.href);
         const urlSeen = Boolean(rowPath && (batch.doneUrls || []).includes(rowPath));
         return titleSeen || urlSeen;
     }
@@ -1106,7 +1319,9 @@ function mountJournalCountdown(signal: AbortSignal) {
     async function startCodingBatch(saved = null) {
         const context = getAutomationContext();
         if (context.mode !== 'FULL' || !automationPolicy.canExecute('navigate', context)) return;
-        const batch = saved || { origin: location.origin, listUrl: location.href, phase: 'list', done: [], doneUrls: [], completed: 0 };
+        const kind = saved?.kind || (window.BrowserAssistantCodingBatch.isCoursePracticeList?.(document) ? 'course-practice' : 'problems-set');
+        const batch = saved || { origin: location.origin, kind, listUrl: location.href, phase: 'list', done: [], doneUrls: [], completed: 0 };
+        batch.kind ||= 'problems-set';
         batch.done ||= [];
         batch.doneUrls ||= [];
         if (batch.origin !== location.origin) return;
@@ -1134,6 +1349,13 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
             return null;
         };
+        const isListReady = () => {
+            const codingBatch = window.BrowserAssistantCodingBatch;
+            if (batch.listUrl && location.pathname.replace(/\/$/, '') !== new URL(batch.listUrl).pathname.replace(/\/$/, '')) return false;
+            return batch.kind === 'course-practice'
+                ? Boolean(codingBatch.isCoursePracticeList?.(document))
+                : Boolean(codingBatch.pageRange(document));
+        };
         const visited = new Set();
         let filterChanges = 0;
         try {
@@ -1143,8 +1365,26 @@ function mountJournalCountdown(signal: AbortSignal) {
                 if (batch.phase === 'question' || batch.phase === 'return') {
                     if (batch.phase === 'question') {
                     automation.state = 'LOADING_QUESTION'; updateAutomationUI();
+                    let descriptionOpened = false;
+                    let onlineIdeQuestion: AssistantOnlineIdeQuestion | null = null;
                     const question = await waitFor(() => {
+                        const ideFound = window.BrowserAssistantCoding?.getOnlineIdeQuestion?.(document, location);
+                        if (ideFound) {
+                            const titleMatch = !batch.title || normalizeAutomationText(ideFound.title).toLowerCase() === normalizeAutomationText(batch.title).toLowerCase()
+                                || normalizeAutomationText(ideFound.text).toLowerCase().includes(batch.title.toLowerCase());
+                            if (titleMatch) {
+                                onlineIdeQuestion = ideFound;
+                                return ideFound;
+                            }
+                        }
                         const found = getAuthorizedQuestion();
+                        if (!found) {
+                            if (!descriptionOpened) {
+                                const descTab = window.BrowserAssistantCoding?.getDescriptionTab?.(document);
+                                if (descTab) { descriptionOpened = true; descTab.click(); }
+                            }
+                            return null;
+                        }
                         const matches = window.BrowserAssistantCodingBatch.matchesQuestion?.(found, batch, location.href)
                             ?? (found?.type === 'code' && normalizeAutomationText(found.text).toLowerCase().includes(batch.title.toLowerCase()));
                         return matches ? found : null;
@@ -1152,22 +1392,58 @@ function mountJournalCountdown(signal: AbortSignal) {
                     if (!automation.running || automation.runId !== runId) return;
                     if (!question) throw new Error(window.BrowserAssistantCoding.getDetectionError() || 'Selected coding question did not load or its title did not match.');
                     persist('busy');
-                    const passed = await runCodingAutomation(question, runId);
+                    const passed = onlineIdeQuestion
+                        ? await runOnlineIdeAutomation(onlineIdeQuestion, {batchMode: true})
+                        : await runCodingAutomation(question, runId);
                     if (!passed || !automation.running || automation.runId !== runId) return;
+                    if (onlineIdeQuestion) await safeSendMessage({action:'focusQuestionTab'}).catch(() => {});
                     // Keep both title and URL. CCBP may leave a newly accepted
                     // item marked "In Progress" briefly after returning to the
                     // list, so status alone is not enough to prevent a retry.
-                    rememberCompletedCodingQuestion(batch); batch.completed = automation.completed;
+                    batch.title ||= question.title || '';
+                    batch.questionUrl ||= location.href;
+                    rememberCompletedCodingQuestion(batch, location.href); batch.completed = automation.completed;
+                    }
+                    const nextBtn = batch.kind === 'course-practice' && !batch.listUrl
+                        ? window.BrowserAssistantCoding?.getNext?.(document) : null;
+                    if (nextBtn) {
+                        const prevUrl = location.href;
+                        automation.state = 'OPENING_NEXT_QUESTION'; automation.pendingNavigation = true; updateAutomationUI();
+                        nextBtn.click();
+                        let saveConfirmed = false;
+                        const moved = await waitFor(() => {
+                            if (isListReady()) return 'list';
+                            const yes = window.BrowserAssistantCodingBatch.getSaveBeforeLeaving?.(document);
+                            if (yes && !saveConfirmed) {
+                                saveConfirmed = true;
+                                automation.state = 'SAVING_BEFORE_LEAVING'; updateAutomationUI();
+                                yes.click();
+                            }
+                            if (location.href !== prevUrl) return 'next';
+                            if (window.BrowserAssistantCoding?.getResult?.(document) !== 'passed'
+                                && (getAuthorizedQuestion() || window.BrowserAssistantCoding?.getDescriptionTab?.(document))) return 'next';
+                            return false;
+                        });
+                        if (!automation.running || automation.runId !== runId) return;
+                        if (moved === 'list') {
+                            batch.listUrl ||= location.href;
+                            visited.clear(); batch.title = ''; batch.questionUrl = null; persist('list');
+                            continue;
+                        }
+                        if (moved === 'next') {
+                            batch.title = ''; batch.questionUrl = null; persist('question');
+                            continue;
+                        }
                     }
                     persist('list');
                     automation.state = 'RETURNING_TO_LIST'; automation.pendingNavigation = true; updateAutomationUI();
                     const back = window.BrowserAssistantCodingBatch.getBackControl(document, batch.listUrl);
                     if (!back) throw new Error('Accepted. Question Bank Back button was not found; return to the list to continue.');
+                    const leftFromUrl = location.href;
                     back.click();
                     let saveConfirmed = false;
                     const returned = await waitFor(() => {
-                        if (location.pathname.replace(/\/$/, '') === new URL(batch.listUrl).pathname.replace(/\/$/, '')
-                            && window.BrowserAssistantCodingBatch.pageRange(document)) return true;
+                        if (isListReady()) return true;
                         const yes = window.BrowserAssistantCodingBatch.getSaveBeforeLeaving?.(document);
                         if (yes && !saveConfirmed) {
                             saveConfirmed = true;
@@ -1177,16 +1453,22 @@ function mountJournalCountdown(signal: AbortSignal) {
                         return false;
                     });
                     if (!automation.running || automation.runId !== runId) return;
-                    if (!returned) throw new Error('Accepted. Back was clicked, but the problem list did not load.');
-                    visited.clear(); batch.title = ''; persist('list');
+                    if (!returned) {
+                        if (!batch.listUrl && location.href !== leftFromUrl && !getAuthorizedQuestion()) {
+                            stopAutomation('COMPLETED');
+                            return;
+                        }
+                        throw new Error('Accepted. Back was clicked, but the problem list did not load.');
+                    }
+                    batch.listUrl ||= location.href;
+                    visited.clear(); batch.title = ''; batch.questionUrl = null; persist('list');
                     continue;
                 }
                 automation.state = 'FINDING_UNSOLVED'; updateAutomationUI();
-                const listReady = await waitFor(() => location.pathname.replace(/\/$/, '') === new URL(batch.listUrl).pathname.replace(/\/$/, '')
-                    && window.BrowserAssistantCodingBatch.pageRange(document));
+                const listReady = await waitFor(isListReady);
                 if (!automation.running || automation.runId !== runId) return;
                 if (!listReady) throw new Error('Problem list or pagination count did not load.');
-                const filterStep = window.BrowserAssistantCodingBatch.courseFilterStep?.(document);
+                const filterStep = batch.kind === 'course-practice' ? null : window.BrowserAssistantCodingBatch.courseFilterStep?.(document);
                 if (filterStep?.error) throw new Error(filterStep.error);
                 if (filterStep?.control) {
                     if (++filterChanges > 20) throw new Error('Course filters are not updating. Check the filter selection and restart.');
@@ -1202,6 +1484,10 @@ function mountJournalCountdown(signal: AbortSignal) {
                     automation.state = 'OPENING_QUESTION'; automation.pendingNavigation = true; updateAutomationUI();
                     next.action.click();
                     continue;
+                }
+                if (batch.kind === 'course-practice') {
+                    stopAutomation('COMPLETED');
+                    return;
                 }
                 const key = window.BrowserAssistantCodingBatch.pageKey(document);
                 if (visited.has(key)) throw new Error('Pagination repeated the same problem list.');
@@ -1239,17 +1525,18 @@ function mountJournalCountdown(signal: AbortSignal) {
         return true;
     }
 
-    async function runOnlineIdeAutomation(question: AssistantOnlineIdeQuestion) {
+    async function runOnlineIdeAutomation(question: AssistantOnlineIdeQuestion, options: {batchMode?: boolean} = {}) {
+        const batchMode = Boolean(options.batchMode);
         if (question.solved) {
-            stopAutomation('ALREADY_SOLVED');
-            return;
+            if (!batchMode) stopAutomation('ALREADY_SOLVED');
+            return true;
         }
         const url = location.href;
-        automation.runId += 1;
+        if (!batchMode) automation.runId += 1;
         const runId = automation.runId;
         automation.running = true;
         automation.paused = false;
-        automation.completed = 0;
+        if (!batchMode) automation.completed = 0;
         automation.error = '';
         automation.codingQuestionText = question.title;
         automation.state = 'PREPARING_APP_JS';
@@ -1273,70 +1560,140 @@ function mountJournalCountdown(signal: AbortSignal) {
             return ide;
         }
         try {
-            const [ide, response] = await Promise.all([openOnlineIde(), apiRequest('/solve', 'POST', {
-                url, practice_type:'code', language:'javascript', review_before_submit:true,
-                text: `${question.text}\n\nGenerate the complete app.js for the online Node.js IDE. Use the stated database, route methods, response bodies and module format. Use parameterized SQL where applicable. Return source code for app.js only.`,
-            })]);
-            if (!(await waitWhilePaused(runId)) || !current()) return;
-            if (!response?.ok) throw window.BrowserAssistantAnswerRequests.failure(response);
-            const solutions = JSON.parse(response.data.results);
-            if (!Array.isArray(solutions) || solutions.length !== 1 || solutions[0].type !== 'code'
-                || typeof solutions[0].code !== 'string' || !solutions[0].code.trim()) {
-                throw new Error('The server did not return a complete app.js solution.');
-            }
-            const solution = solutions[0];
-            let instructions = ide?.found
-                ? 'Copy into app.js in the IDE tab after the workspace is ready, then save.'
-                : 'Use the portal Open IDE button, then copy into app.js and save.';
-            const context = getAutomationContext();
-            if (ide?.found && question.workspace && response.data.code_reviewed === true
-                && automationPolicy.canExecute('fill',context) && automationPolicy.canExecute('submit',context)) {
-                const token = crypto.randomUUID();
-                const target = {workspace:question.workspace,token};
-                automation.state = 'WAITING_FOR_IDE';
-                updateAutomationUI();
-                const deadline = Date.now() + 120000;
-                let launched;
-                do {
-                    if (!(await waitWhilePaused(runId)) || !current()) return;
-                    launched = await safeSendMessage({action:'runOnlineIde',...target,code:solution.code});
-                    if (!launched?.retry) break;
-                    await new Promise(resolve=>setTimeout(resolve,1000));
-                } while (Date.now() < deadline);
-                if (!current()) return;
-                if (launched?.alreadyPassed) {stopAutomation('ALREADY_SOLVED'); return;}
-                if (launched?.started) {
-                    automation.state = 'WAITING_FOR_IDE_GRADING';
+            let feedback = '';
+            let lastEntryFile = 'app.js';
+            let response;
+            let solution;
+            for (let repairAttempt = 0; repairAttempt <= 2; repairAttempt++) {
+                const idePrompt = `${question.text}\n\nGenerate the complete single-file entry solution (${lastEntryFile}, server.js, or index.js) for the online Node.js IDE. Put all required schemas, models, routes, middleware, and server/export code in one self-contained file without importing nonexistent local helper files. Use the stated database/ODM (SQLite, PostgreSQL, Mongoose, or MongoDB), schema, route methods, response bodies, and exports. Initialize database/Mongoose connections unconditionally at module load (do NOT guard mongoose.connect inside if (require.main === module) — automated tests import the module and time out if it does not connect); only guard app.listen(...) when appropriate. Follow the exact exports requested (if tests may destructure { app, Model } or default-import app, ensure the requested export format is satisfied). Return complete runnable source code.`
+                    + (feedback ? `\nCurrent code:\n${solution?.code || ''}\nThe previous IDE test submission failed. Fix EVERY failing test case using the judge feedback below and return the complete corrected code:\n${feedback}` : '');
+                const solveCall = () => apiRequest('/solve', 'POST', {
+                    url, practice_type:'code', language:'javascript', review_before_submit:true,
+                    repair_attempt: repairAttempt,
+                    text: idePrompt,
+                });
+                const [ide, nextResponse] = repairAttempt === 0
+                    ? await Promise.all([openOnlineIde(), solveCall()])
+                    : [{found: true}, await solveCall()];
+                response = nextResponse;
+                if (!(await waitWhilePaused(runId)) || !current()) return false;
+                if (!response?.ok) throw window.BrowserAssistantAnswerRequests.failure(response);
+                const solutions = JSON.parse(response.data.results);
+                if (!Array.isArray(solutions) || solutions.length !== 1 || solutions[0].type !== 'code'
+                    || typeof solutions[0].code !== 'string' || !solutions[0].code.trim()) {
+                    throw new Error('The server did not return a complete app.js solution.');
+                }
+                solution = solutions[0];
+                let instructions = ide?.found
+                    ? 'Copy into app.js in the IDE tab after the workspace is ready, then save.'
+                    : 'Use the portal Open IDE button, then copy into app.js and save.';
+                const context = getAutomationContext();
+                if (ide?.found && question.workspace && response.data.code_reviewed === true
+                    && automationPolicy.canExecute('fill',context) && automationPolicy.canExecute('submit',context)) {
+                    const token = crypto.randomUUID();
+                    const target = {workspace:question.workspace,token};
+                    automation.state = 'WAITING_FOR_IDE';
                     updateAutomationUI();
-                    const resultDeadline = Date.now() + 240000;
-                    while (current() && Date.now() < resultDeadline) {
-                        if (!(await waitWhilePaused(runId)) || !current()) return;
-                        const result = await safeSendMessage({action:'onlineIdeStatus',...target});
-                        if (!current()) return;
-                        if (result?.done) {
-                            if (result.passed) automation.completed = 1;
-                            else if (result.saveUnconfirmed) automation.error = 'Code was pasted into app.js, but the saved file did not match. Check app.js and save before running it.';
-                            else automation.error = result.submitted ? 'Grading finished. Review the test results in the IDE.' : 'The IDE command finished without a confirmed submission. Check the terminal.';
-                            stopAutomation(result.passed ? 'COMPLETED' : 'CHECK_IDE_RESULT');
-                            return;
+                    const deadline = Date.now() + 240000;
+                    let launched;
+                    do {
+                        if (!(await waitWhilePaused(runId)) || !current()) return false;
+                        launched = await safeSendMessage({action:'runOnlineIde',...target,code:solution.code,replace:true});
+                        if (!launched?.retry) break;
+                        if (launched.error) {
+                            automation.error = launched.error;
+                            updateAutomationUI();
                         }
-                        if (result?.ok === false && !result.retry) break;
                         await new Promise(resolve=>setTimeout(resolve,1000));
+                    } while (Date.now() < deadline);
+                    if (!current()) return false;
+                    if (launched?.entryFile) lastEntryFile = launched.entryFile;
+                    if (launched?.alreadyPassed) {
+                        automation.completed += 1;
+                        if (batchMode) return true;
+                        const canAdvance = typeof document !== 'undefined' && automationPolicy.canExecute('navigate', getAutomationContext())
+                            && (window.BrowserAssistantCoding?.getNext?.(document) || window.BrowserAssistantCodingBatch?.getPracticeHeaderBack?.(document));
+                        if (canAdvance) {
+                            await safeSendMessage({action:'focusQuestionTab'}).catch(() => {});
+                            const path = codingQuestionPath(location.href, location.href);
+                            await startCodingBatch({origin: location.origin, kind: 'course-practice', listUrl: '', phase: 'return', title: question.title || '', questionUrl: location.href, done: [], doneUrls: path ? [path] : [], completed: automation.completed});
+                            return true;
+                        }
+                        stopAutomation('ALREADY_SOLVED');
+                        return true;
                     }
-                    if (current()) {
+                    if (launched?.started) {
+                        automation.state = 'WAITING_FOR_IDE_GRADING';
+                        automation.error = launched.entryFile
+                            ? `Submitted via ${launched.entryFile}; waiting for grading results in the IDE terminal.`
+                            : 'Submitted to the IDE terminal; waiting for grading results.';
+                        updateAutomationUI();
+                        const resultDeadline = Date.now() + 240000;
+                        let result;
+                        while (current() && Date.now() < resultDeadline) {
+                            if (!(await waitWhilePaused(runId)) || !current()) return false;
+                            result = await safeSendMessage({action:'onlineIdeStatus',...target});
+                            if (!current()) return false;
+                            if (result?.done) break;
+                            if (result?.ok === false && !result.retry) break;
+                            await new Promise(resolve=>setTimeout(resolve,1000));
+                        }
+                        if (!current()) return false;
+                        if (result?.done) {
+                            if (result.passed) {
+                                automation.completed += 1;
+                                automation.error = '';
+                                if (batchMode) return true;
+                                const canAdvance = typeof document !== 'undefined' && automationPolicy.canExecute('navigate', getAutomationContext())
+                                    && (window.BrowserAssistantCoding?.getNext?.(document) || window.BrowserAssistantCodingBatch?.getPracticeHeaderBack?.(document));
+                                if (canAdvance) {
+                                    await safeSendMessage({action:'focusQuestionTab'}).catch(() => {});
+                                    const path = codingQuestionPath(location.href, location.href);
+                                    await startCodingBatch({origin: location.origin, kind: 'course-practice', listUrl: '', phase: 'return', title: question.title || '', questionUrl: location.href, done: [], doneUrls: path ? [path] : [], completed: automation.completed});
+                                    return true;
+                                }
+                                stopAutomation('COMPLETED');
+                                return true;
+                            }
+                            if (repairAttempt < 2) {
+                                feedback = result.feedback || (result.saveUnconfirmed
+                                    ? `Save confirmation failed for ${lastEntryFile}. Ensure complete code is saved cleanly.`
+                                    : 'The IDE submission did not pass all test cases. Re-check every route, schema rule, status code, error message, and export.');
+                                if (result.currentCode) solution = {...solution, code: result.currentCode};
+                                automation.state = 'REPAIRING_CODE';
+                                automation.error = `Tests did not pass yet; repairing solution (attempt ${repairAttempt + 1}/2)…`;
+                                updateAutomationUI();
+                                continue;
+                            }
+                            if (result.saveUnconfirmed) automation.error = `Code was pasted into ${lastEntryFile}, but the saved file did not match. Check ${lastEntryFile} and save before running it.`;
+                            else automation.error = result.submitted
+                                ? `Tests still failed after two automatic repairs. Check the IDE terminal results.${result.feedback ? ' (' + result.feedback.slice(-180) + ')' : ''}`
+                                : `The IDE command finished without a confirmed submission.${result.feedback ? ' Terminal: ' + result.feedback.slice(-180) : ' Check the terminal.'}`;
+                            stopAutomation('CHECK_IDE_RESULT');
+                            displayResults([{...solution, title:lastEntryFile, approach:[automation.error, solution.approach].filter(Boolean).join(' ')}], response.data.provider);
+                            return false;
+                        }
                         automation.error = 'The command was sent. Check its result in the IDE terminal.';
                         stopAutomation('CHECK_IDE_RESULT');
+                        return false;
                     }
-                    return;
+                    if (launched?.error) {
+                        automation.error = launched.error;
+                        instructions = `${launched.error} ${instructions}`;
+                    }
                 }
-                if (launched?.error) instructions = `${launched.error} ${instructions}`;
+                if (!batchMode) {
+                    stopAutomation('CODE_READY');
+                    displayResults([{...solution, title:lastEntryFile, approach:[instructions, solution.approach].filter(Boolean).join(' ')}], response.data.provider);
+                }
+                return false;
             }
-            stopAutomation('CODE_READY');
-            displayResults([{...solution, title:'app.js', approach:[instructions, solution.approach].filter(Boolean).join(' ')}], response.data.provider);
+            return false;
         } catch (error) {
             if (current()) { automation.error = error.message; stopAutomation('ERROR'); }
+            return false;
         } finally {
-            if (automation.runId === runId) stopAutomation('STOPPED');
+            if (!batchMode && automation.runId === runId) stopAutomation('STOPPED');
         }
     }
 
@@ -1563,7 +1920,9 @@ function mountJournalCountdown(signal: AbortSignal) {
         // A question opened by the user uses the one-question solver below.
         // Only an explicit Start on the problem list begins a filtered batch.
         // Do not enter the batch's return phase before solving this question.
-        if (window.location.pathname.replace(/\/$/, '') === '/problems-set') {
+        if (window.location.pathname.replace(/\/$/, '') === '/problems-set'
+            || (!oneShot && window.location.origin === 'https://learning.ccbp.in'
+                && window.BrowserAssistantCodingBatch?.isCoursePracticeList?.(document))) {
             await startCodingBatch(); return;
         }
         const initialContext = getAutomationContext();
@@ -1590,6 +1949,32 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (onlineIde && automationPolicy.canExecute('navigate', initialContext)) {
             await runOnlineIdeAutomation(onlineIde);
             return;
+        }
+        if (!oneShot && automationPolicy.canExecute('navigate', initialContext)
+            && (window.BrowserAssistantCodingBatch?.getPracticeHeaderBack?.(document) || window.BrowserAssistantCoding?.getNext?.(document))) {
+            const codingQuestion = getAuthorizedQuestion(initialContext);
+            if (codingQuestion?.type === 'code') {
+                await startCodingBatch({
+                    origin: location.origin, kind: 'course-practice', listUrl: '', phase: 'question',
+                    title: codingQuestion.title || '', questionUrl: location.href, done: [], doneUrls: [], completed: 0,
+                });
+                return;
+            }
+            if (!codingQuestion && window.BrowserAssistantCoding?.getResult?.(document) === 'passed') {
+                const currentPath = codingQuestionPath(location.href, location.href);
+                await startCodingBatch({
+                    origin: location.origin, kind: 'course-practice', listUrl: '', phase: 'return',
+                    title: '', questionUrl: location.href, done: [], doneUrls: currentPath ? [currentPath] : [], completed: 0,
+                });
+                return;
+            }
+            if (!codingQuestion && window.BrowserAssistantCoding?.getDescriptionTab?.(document)) {
+                await startCodingBatch({
+                    origin: location.origin, kind: 'course-practice', listUrl: '', phase: 'question',
+                    title: '', questionUrl: location.href, done: [], doneUrls: [], completed: 0,
+                });
+                return;
+            }
         }
         // Course instruction pages have no options yet. Start the selected
         // practice first, then resume when its first question is available.
@@ -1725,6 +2110,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 }
                 await runCodingAutomation(question, runId); break;
             }
+            automation.codingQuestionText = '';
             if (automation.deferredQuestions.has(question.signature)) {
                 automation.currentSignature = question.signature;
                 if (automation.oneShot) {
@@ -1769,8 +2155,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                         throw new Error(`Drag-and-drop needs backend 2.9.10 or newer. Backend ${backendVersion} is running. Restart it, then start automation again.`);
                     }
                 }
-                if (location.origin === 'https://learning.ccbp.in' && /^\/primitive-coding(?:-review)?\/practice\//.test(location.pathname)
-                    && document.querySelector('.ace_editor,.monaco-editor,.CodeMirror')) {
+                if (location.origin === 'https://learning.ccbp.in'
+                    && document.querySelector?.('.ace_editor,.monaco-editor,.CodeMirror')) {
                     const snapshot = await readMcqSnippetSnapshot(question, runId);
                     if (!snapshot?.ok) throw new Error(snapshot?.error || 'Full code snippet could not be read.');
                     if (!(await waitWhilePaused(runId))) break;
@@ -1781,10 +2167,19 @@ function mountJournalCountdown(signal: AbortSignal) {
                     question = fresh;
                     automation.currentSignature = question.signature;
                     question.codeSnapshot = JSON.stringify(snapshot.editorSources || snapshot.sources);
-                    if (snapshot.sources.length) requestText = `${question.identityText || question.text}\nComplete code snippets:\n${snapshot.sources.join('\n\n')}`;
+                    if (snapshot.sources.length) {
+                        const missing = snapshot.sources.filter(source => !question.text.includes(source.trim()));
+                        const snippetBlock = (missing.length ? missing : snapshot.sources).join('\n\n');
+                        requestText = `${question.text}\nComplete code snippets:\n${snippetBlock}`;
+                    }
                 }
+                const formattedOptions = question.options.map((option, index) => {
+                    const own = String.fromCharCode(65 + index);
+                    const cleanText = option.text.replace(new RegExp(`^\\s*(?:option\\s+)?${own}\\s*[:.)-]\\s+`, 'i'), '');
+                    return `${own}. ${cleanText}`;
+                }).join('\n');
                 const requestBody = {
-                    text: `${requestText}\nQuestion format: ${question.type === 'short-answer' ? 'Free response. Return only the exact value to enter in the JSON answer field, without an option label, explanation, or Markdown.' : question.selectionType === 'multiple' ? 'select all that apply; return every correct option as "Option A: ...; Option B: ...".' : 'select one answer.'}\n${question.options.map((option, index) => `${String.fromCharCode(65 + index)}. ${option.text}`).join('\n')}`,
+                    text: `${requestText}\nQuestion format: ${question.type === 'short-answer' ? 'Free response. Return only the exact value to enter in the JSON answer field, without an option label, explanation, or Markdown.' : question.selectionType === 'multiple' ? 'select all that apply; return every correct option as "Option A: ...; Option B: ...".' : 'select one answer.'}\n${formattedOptions}`,
                     ...(question.type === 'ordering' ? { text: `${requestText}\nReorder ALL items. Return the complete permutation as a JSON array of 1-based item numbers in the answer field (example: [2,1,3]). Check every item appears exactly once.\n${question.options.map((option, index) => `${index + 1}. ${option.text}`).join('\n')}` } : {}),
                     url: window.location.href, practice_type: 'mcq', verify_answer: true,
                 };
@@ -1865,7 +2260,12 @@ function mountJournalCountdown(signal: AbortSignal) {
             // target, so keep the safety check focused on it rather than on
             // transient code-block markup.
             if (!answerIndexes.length || !current || !hasSameQuestionOptions(question, current)) {
-                automation.error = !answerIndexes.length ? 'The verified answer did not match the displayed options exactly.' : !current ? 'Question controls disappeared while solving.' : 'Question text or options changed while solving. Please retry.';
+                const reasonText = typeof results[0]?.reasoning === 'string' && results[0].reasoning.trim()
+                    ? ` — ${results[0].reasoning.trim().slice(0, 240)}` : '';
+                const mismatchMsg = answerText
+                    ? `The verified answer did not match the displayed options exactly. Answer: ${answerText}${reasonText}`
+                    : 'The verified answer did not match the displayed options exactly.';
+                automation.error = !answerIndexes.length ? mismatchMsg : !current ? 'Question controls disappeared while solving.' : 'Question text or options changed while solving. Please retry.';
                 if (!automation.oneShot && !answerIndexes.length && current?.signature === question.signature && hasSameQuestionOptions(question, current)) {
                     if (await continueAfterUnverifiedQuestion(question, runId, automation.error)) continue;
                     break;
@@ -1873,7 +2273,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                 stopAutomation('PAUSED'); break;
             }
             if (!automationPolicy.canExecute('select', currentContext) || !automationPolicy.canExecute('validate', currentContext)) { automation.error = 'Target policy does not permit selection or validation.'; stopAutomation('UNAUTHORIZED'); break; }
-            automation.state = 'SELECTING'; updateAutomationUI();
+            if (typeof humanPacePause === 'function' && !(await humanPacePause(runId, 1600))) return false;
+        automation.state = 'SELECTING'; updateAutomationUI();
             if (ordering) {
                 const active = () => automation.running && automation.runId === runId && getAutomationContext().mode === 'FULL';
                 const nativeDrag = (prompt, options, from, to) => safeSendMessage({ action: 'orderingDrag', prompt, options, from, to });
@@ -2029,13 +2430,20 @@ function mountJournalCountdown(signal: AbortSignal) {
     // Route local API traffic through the extension service worker instead of
     // the page context, so visited sites cannot directly access the API.
     async function apiRequest(path: string, method = 'POST', body?: object) {
-        const response = await safeSendMessage(
+        let response = await safeSendMessage(
             { action: 'apiRequest', path, method, body },
             370000,
         );
+        if (path !== '/health' && typeof response?.error === 'string' && response.error.startsWith('Cannot reach ')) {
+            await new Promise(resolve => setTimeout(resolve, 900));
+            response = await safeSendMessage(
+                { action: 'apiRequest', path, method, body },
+                370000,
+            );
+        }
         if (!response) throw new Error('Local server did not respond');
         if (response.error) {
-            if (response.error.startsWith('Assistant server is offline')) setServerStatus(false);
+            if (response.error.startsWith('Assistant server is offline') || response.error.startsWith('Cannot reach ')) setServerStatus(false);
             throw new Error(response.error);
         }
         if (path !== '/health' && response.status) setServerStatus(true);
@@ -2127,7 +2535,7 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     // ── Smart text extraction ────────────────────────────────────────────────
     function extractSmartText() {
-        const textLimit = ['code','mcq'].includes(detectPracticeType()) ? 60000 : 12000;
+        const textLimit = ['code', 'mcq', 'aptitude'].includes(detectPracticeType()) ? 60000 : 12000;
         /**
          * Instead of grabbing ALL page text (which includes navigation, ads,
          * footers, etc.), this function extracts only question-relevant content.
@@ -2160,6 +2568,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             '[class*="editor"]',
             '[class*="code-"]',
             '[class*="CodeMirror"]',
+            '.cm-editor',
             '[class*="monaco"]',
             '[class*="ace_editor"]',
             // Common content wrappers
@@ -2174,16 +2583,19 @@ function mountJournalCountdown(signal: AbortSignal) {
 
         let smartText = '';
         const seen = new Set();
+        const matchedNodes: Element[] = [];
 
         for (const selector of contentSelectors) {
             try {
                 const elements = document.querySelectorAll(selector);
                 elements.forEach(el => {
-                    // Skip our own assistant UI
+                    // Skip our own assistant UI or containers overlapping an already captured node.
                     if (el.closest('#assistant-root')) return;
-                    const text = (el as HTMLElement).innerText?.trim();
-                    if (text && text.length > 20 && !seen.has(text)) {
+                    if (matchedNodes.some(prev => prev === el || prev.contains(el) || el.contains(prev))) return;
+                    const text = cleanedNodeText(el) || (el as HTMLElement).innerText?.trim();
+                    if (text && text.length > 20 && !seen.has(text) && !smartText.includes(text)) {
                         seen.add(text);
+                        matchedNodes.push(el);
                         smartText += text + '\n\n';
                     }
                 });
@@ -2201,6 +2613,54 @@ function mountJournalCountdown(signal: AbortSignal) {
         // Fallback: Use full body text but strip common noise
         console.log("Smart extraction fallback: using cleaned body text");
         return cleanBodyText(textLimit);
+    }
+
+    function cleanedNodeText(element: Element) {
+        const clone = element.cloneNode(true) as HTMLElement;
+        clone.querySelectorAll('script,style,noscript,template,input[type="password"],#assistant-root,.katex-html,annotation,annotation-xml,.ace_gutter,.ace_scrollbar,.ace_marker-layer,.ace_hidden-cursors,.ace_print-margin-layer,.ace_placeholder,textarea.ace_text-input,[aria-hidden="true"]').forEach(node => node.remove());
+        clone.querySelectorAll('div,span').forEach(node => {
+            if (!node.children.length && /^(?:n{10,}|X{10,})$/.test((node.textContent || '').trim())) node.remove();
+        });
+        clone.querySelectorAll('img[alt]').forEach(img => {
+            const alt = (img.getAttribute('alt') || '').trim();
+            const isFormulaImg = img.matches('.mwe-math-fallback-image-inline,.mwe-math-fallback-image-display,[class*="math" i],[class*="latex" i],[data-tex]')
+                || /[=+\-*/^_{}\\]/.test(alt);
+            if (isFormulaImg && alt && alt.length <= 200) img.replaceWith(` ${alt} `);
+        });
+        const liveEditors = element.querySelectorAll('.ace_editor,.CodeMirror,.monaco-editor,.cm-editor');
+        [...clone.querySelectorAll('.ace_editor,.CodeMirror,.monaco-editor,.cm-editor')].forEach((block, index) => {
+            const source = typeof browserAssistantCachedMcqSnippet === 'function'
+                ? browserAssistantCachedMcqSnippet(liveEditors[index]) : undefined;
+            if (typeof source === 'string') {
+                block.textContent = '\n' + source + '\n';
+                return;
+            }
+            const lines = [...block.querySelectorAll('.ace_line,.CodeMirror-line,.view-line,.cm-line')]
+                .map(line => (line.textContent || '').replace(/\s+$/g, ''))
+                .filter(Boolean);
+            if (lines.length) block.textContent = '\n' + lines.join('\n') + '\n';
+        });
+        for (const mjx of clone.querySelectorAll('mjx-container')) {
+            const mml = mjx.querySelector('mjx-assistive-mml');
+            if (!mml) continue;
+            for (const child of [...mjx.children]) {
+                if (child !== mml && !child.contains(mml)) child.remove();
+            }
+        }
+        clone.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+        clone.querySelectorAll('td,th').forEach(cell => cell.append(' | '));
+        clone.querySelectorAll('tr,li').forEach(row => row.append('\n'));
+        clone.querySelectorAll('pre,p,h1,h2,h3,h4,h5,h6').forEach(block => {
+            block.prepend('\n');
+            block.append('\n');
+        });
+        return (clone.textContent || '')
+            .replace(/\r\n?/g, '\n')
+            .replace(/\t/g, '    ')
+            .replace(/(?<=\S) {2,}/g, ' ')
+            .replace(/ +\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
     }
 
     function cleanBodyText(textLimit = 12000) {
@@ -2233,7 +2693,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         });
 
         // textContent works on detached nodes; innerText requires layout
-        const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+        const text = cleanedNodeText(clone);
         return text.substring(0, textLimit);
     }
 
@@ -2249,6 +2709,10 @@ function mountJournalCountdown(signal: AbortSignal) {
         isCollapsed = false;
         root.style.display = 'block';
         render();
+        if (root.style.left && root.offsetWidth) {
+            const rect = root.getBoundingClientRect();
+            setPanelPosition(rect.left, rect.top);
+        }
     }
 
     /**
@@ -2550,6 +3014,35 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (handleSingleQuestionShortcut(e, shortcutTyping)) return;
         if (handleAutomationShortcut(e, shortcutTyping)) return;
         if (handlePanelShortcut(e)) return;
+        if (isControlShiftChord(e, 'H')) {
+            e.preventDefault();
+            e.stopPropagation();
+            togglePanicHide();
+            return;
+        }
+        if (!e.repeat && !e.isComposing && !e.defaultPrevented && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.code === 'Space' && !shortcutTyping) {
+            e.preventDefault();
+            e.stopPropagation();
+            automationSpeed = 'human';
+            chrome?.storage?.local?.set?.({ assistantAutomationSpeed: 'human' });
+            showAutomationNotice('Automation speed: Human (~55 WPM)');
+            void pushOverlayState();
+            return;
+        }
+        if (!e.repeat && !e.isComposing && !e.defaultPrevented && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) {
+            if (e.code === 'KeyH') {
+                e.preventDefault();
+                e.stopPropagation();
+                toggleStealthMode();
+                return;
+            }
+            if (e.code === 'KeyC') {
+                e.preventDefault();
+                e.stopPropagation();
+                void solveScreenCapture();
+                return;
+            }
+        }
 
         if (isTyping) return;
         // Bare keys are unmodified only: ⌘[ / ⌘] must keep navigating history.
@@ -2606,6 +3099,13 @@ function mountJournalCountdown(signal: AbortSignal) {
             root.style.visibility = 'hidden';
             if (journalCountdownBadge) journalCountdownBadge.style.visibility = 'hidden';
             const context = await prepareVisionQuestionContext();
+            if (!context.question && typeof window !== 'undefined' && window.BrowserAssistantJournal?.matches?.()
+                && !window.BrowserAssistantCoding?.getQuestion?.(document)
+                && !window.BrowserAssistantCoding?.getOnlineIdeQuestion?.(document, location)) {
+                throw new Error(/^\/modules\/reflective-journal\//.test(location.pathname)
+                    ? 'This is a Reflective Journal page. Switch to the QA CONTROL tab or click "Fill & Submit Journal" to complete it.'
+                    : 'No question is open on this Assessments list. Open an ongoing quiz first to scan it, or switch to the QA CONTROL tab (Alt+Shift+J) for Reflective Journals.');
+            }
             const visuals = window.BrowserAssistantQuestionVisuals;
             let images;
             if (context.question && visuals?.nodes(context.question).length) {
@@ -2624,10 +3124,11 @@ function mountJournalCountdown(signal: AbortSignal) {
             await assertVisionQuestionCurrent(context);
             setLoading("Analyzing and cross-checking…");
 
+            const resolvedPracticeType = context.question ? (practiceType === 'aptitude' ? 'aptitude' : 'mcq') : practiceType;
             const res = await apiRequest('/solve-vision', 'POST', {
                 image: images[0], images: images.slice(1), text: context.text,
                 url: context.url,
-                practice_type: context.question ? 'mcq' : practiceType,
+                practice_type: resolvedPracticeType,
                 language: context.question ? undefined : requestedLanguage,
                 verify_answer: true,
             });
@@ -2711,7 +3212,9 @@ function mountJournalCountdown(signal: AbortSignal) {
         }
         const question = context.question;
         const ordering = question.type === 'ordering';
-        context.text = `${question.identityText || question.text}\n${sources.length ? 'Complete code snippets:\n' + sources.join('\n\n') + '\n' : ''}`
+        const missingSources = sources.filter(source => !question.text.includes(source.trim()));
+        const extraSources = sources.length ? (missingSources.length ? missingSources : sources) : [];
+        context.text = `${question.text}\n${extraSources.length ? 'Complete code snippets:\n' + extraSources.join('\n\n') + '\n' : ''}`
             + (ordering ? 'Reorder ALL items. Return the complete permutation as a JSON array of 1-based item numbers.'
                 : question.type === 'short-answer' ? 'Free response: return only the exact value.'
                 : question.selectionType === 'multiple' ? 'Select ALL correct options.' : 'Select one answer.')
@@ -2769,12 +3272,62 @@ function mountJournalCountdown(signal: AbortSignal) {
                 res = await apiRequest('/solve-vision', 'POST', {
                     image:snapshot.images[0], images:snapshot.images.slice(1),
                     text:context.text,
-                    url:location.href, practice_type:'mcq', verify_answer:true,
+                    url:location.href,
+                    practice_type: practiceType === 'aptitude' ? 'aptitude' : 'mcq',
+                    verify_answer:true,
                 });
             } else {
+                const codingQuestion = !question && ['code', 'auto'].includes(practiceType)
+                    ? window.BrowserAssistantCoding?.getQuestion?.(document) : null;
+                const onlineIdeQuestion = !question && !codingQuestion && ['code', 'auto'].includes(practiceType)
+                    ? window.BrowserAssistantCoding?.getOnlineIdeQuestion?.(document, location) : null;
+                if (!question && !codingQuestion && !onlineIdeQuestion
+                    && typeof window !== 'undefined' && window.BrowserAssistantJournal?.matches?.()) {
+                    throw new Error(/^\/modules\/reflective-journal\//.test(location.pathname)
+                        ? 'This is a Reflective Journal page. Switch to the QA CONTROL tab or click "Fill & Submit Journal" to complete it.'
+                        : 'No question is open on this Assessments list. Open an ongoing quiz first to scan it, or switch to the QA CONTROL tab (Alt+Shift+J) for Reflective Journals.');
+                }
+                const activeCoding = codingQuestion || (onlineIdeQuestion ? {
+                    text: `${onlineIdeQuestion.text}\n\nGenerate complete Node.js solution code using the stated database, schema, routes, and module format.`,
+                    language: 'javascript',
+                    editorSelector: null,
+                } : null);
+                const webProject = activeCoding?.language === 'web';
+                let starterCode = '';
+                if (activeCoding && !webProject && activeCoding.editorSelector) {
+                    try {
+                        const original = await safeSendMessage({
+                            action: 'codingEditor', operation: 'read', selector: activeCoding.editorSelector,
+                        });
+                        if (original?.ok && typeof original.value === 'string') starterCode = original.value;
+                    } catch {}
+                }
+                const resolvedPracticeType = question
+                    ? (practiceType === 'aptitude' ? 'aptitude' : 'mcq')
+                    : (activeCoding ? 'code' : practiceType);
+                const codingScan = resolvedPracticeType === 'code';
+                const scanText = question ? context.text : activeCoding ? activeCoding.text : extractSmartText();
+                const needsVisualDiagram = !question && !activeCoding && typeof visionScan === 'function'
+                    && typeof document.querySelectorAll === 'function'
+                    && /\b(?:figure|diagram|graph|chart|histogram|pie\s+chart|bar\s+graph|scatter|circuit|shaded\s+region|in\s+the\s+given\s+(?:image|figure|diagram|chart|graph))\b/i.test(scanText)
+                    && [...document.querySelectorAll('img,svg,canvas')].some(node => {
+                        if (node.closest('#assistant-root,nav,aside')) return false;
+                        const rect = node.getBoundingClientRect?.();
+                        return Boolean(rect && rect.width > 100 && rect.height > 80);
+                    });
+                if (needsVisualDiagram) {
+                    setLoading("Diagram detected — scanning visual view…");
+                    await visionScan(true, null, practiceType);
+                    return;
+                }
                 res = await apiRequest('/solve', 'POST', {
-                    text: question ? context.text : extractSmartText(), url: context.url,
-                    practice_type: question ? 'mcq' : practiceType, verify_answer: Boolean(question) || practiceType !== 'code',
+                    text: scanText,
+                    url: context.url,
+                    practice_type: resolvedPracticeType,
+                    ...(activeCoding?.language ? { language: activeCoding.language } : {}),
+                    ...(starterCode ? { starter_code: starterCode } : {}),
+                    verify_answer: !codingScan,
+                    review_before_submit: codingScan && !webProject,
                 });
             }
 
@@ -2836,13 +3389,248 @@ function mountJournalCountdown(signal: AbortSignal) {
     // the panel afterwards (that would erase the result); just unlock its
     // buttons so the next Text or Vision scan works immediately.
     function updateScanControls() {
-        for (const id of ['assistant-scan-btn', 'assistant-vision-btn']) {
+        for (const id of ['assistant-scan-btn', 'assistant-vision-btn', 'assistant-capture-btn']) {
             const button = document.getElementById(id) as HTMLButtonElement;
             if (button) button.disabled = isScanning;
         }
     }
 
+    function applyStealthClass() {
+        root.classList.toggle('assistant-stealth', isStealthMode);
+    }
+
+    function toggleStealthMode() {
+        isStealthMode = !isStealthMode;
+        applyStealthClass();
+        chrome?.storage?.local?.set?.({ assistantStealthMode: isStealthMode });
+        if (isPanicHidden) {
+            isPanicHidden = false;
+            openPanel();
+            return;
+        }
+        if (isHidden) {
+            openPanel();
+            return;
+        }
+        render();
+    }
+
+    function applyPanicHide(hidden: boolean) {
+        isPanicHidden = hidden;
+        if (isPanicHidden) {
+            root.style.display = 'none';
+            if (journalCountdownBadge) journalCountdownBadge.style.display = 'none';
+            return;
+        }
+        if (journalCountdownBadge) journalCountdownBadge.style.display = '';
+        if (isHidden) {
+            openPanel();
+        } else {
+            root.style.display = 'block';
+            render();
+        }
+    }
+
+    function togglePanicHide() {
+        const next = !isPanicHidden;
+        chrome?.storage?.local?.set?.({ assistantGlobalHide: next });
+        applyPanicHide(next);
+    }
+
+    function selectScreenRegion(): Promise<{ x: number; y: number; width: number; height: number } | null> {
+        return new Promise((resolve) => {
+            const overlay = document.createElement('div');
+            overlay.id = 'assistant-snip-overlay';
+            overlay.innerHTML = `
+                <div class="assistant-snip-hint">Drag to capture region · Click for full screen · Esc to cancel</div>
+                <div class="assistant-snip-box" hidden></div>
+                <div class="assistant-snip-dims" hidden></div>
+            `;
+            const box = overlay.querySelector('.assistant-snip-box') as HTMLElement;
+            const dims = overlay.querySelector('.assistant-snip-dims') as HTMLElement;
+            let startX = 0;
+            let startY = 0;
+            let dragging = false;
+
+            const cleanup = (result: { x: number; y: number; width: number; height: number } | null) => {
+                window.removeEventListener('keydown', onKeyDown, true);
+                overlay.remove();
+                resolve(result);
+            };
+
+            const onKeyDown = (event: KeyboardEvent) => {
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    cleanup(null);
+                }
+            };
+
+            overlay.addEventListener('contextmenu', (event) => {
+                event.preventDefault();
+                cleanup(null);
+            });
+
+            overlay.addEventListener('pointerdown', (event) => {
+                if (event.button !== 0) return;
+                event.preventDefault();
+                dragging = true;
+                startX = event.clientX;
+                startY = event.clientY;
+                box.hidden = false;
+                dims.hidden = false;
+                box.style.left = `${startX}px`;
+                box.style.top = `${startY}px`;
+                box.style.width = '0px';
+                box.style.height = '0px';
+                overlay.setPointerCapture(event.pointerId);
+            });
+
+            overlay.addEventListener('pointermove', (event) => {
+                if (!dragging) return;
+                const x = Math.min(startX, event.clientX);
+                const y = Math.min(startY, event.clientY);
+                const width = Math.abs(event.clientX - startX);
+                const height = Math.abs(event.clientY - startY);
+                box.style.left = `${x}px`;
+                box.style.top = `${y}px`;
+                box.style.width = `${width}px`;
+                box.style.height = `${height}px`;
+                dims.textContent = `${Math.round(width)} × ${Math.round(height)}`;
+                dims.style.left = `${Math.min(window.innerWidth - 96, x + width + 8)}px`;
+                dims.style.top = `${Math.max(8, y - 26)}px`;
+            });
+
+            overlay.addEventListener('pointerup', (event) => {
+                if (!dragging) return;
+                dragging = false;
+                const x = Math.min(startX, event.clientX);
+                const y = Math.min(startY, event.clientY);
+                const width = Math.abs(event.clientX - startX);
+                const height = Math.abs(event.clientY - startY);
+                if (width < 8 || height < 8) {
+                    cleanup({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight });
+                } else {
+                    cleanup({ x, y, width, height });
+                }
+            });
+
+            window.addEventListener('keydown', onKeyDown, true);
+            document.body.appendChild(overlay);
+        });
+    }
+
+    function cropScreenshot(dataUrl: string, rect: { x: number; y: number; width: number; height: number }): Promise<string> {
+        return new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => {
+                const isFull = rect.x === 0 && rect.y === 0
+                    && Math.abs(rect.width - window.innerWidth) <= 2
+                    && Math.abs(rect.height - window.innerHeight) <= 2;
+                if (isFull) {
+                    resolve(dataUrl);
+                    return;
+                }
+                const scaleX = img.naturalWidth / Math.max(1, window.innerWidth);
+                const scaleY = img.naturalHeight / Math.max(1, window.innerHeight);
+                const sx = Math.max(0, Math.round(rect.x * scaleX));
+                const sy = Math.max(0, Math.round(rect.y * scaleY));
+                const sw = Math.max(1, Math.min(img.naturalWidth - sx, Math.round(rect.width * scaleX)));
+                const sh = Math.max(1, Math.min(img.naturalHeight - sy, Math.round(rect.height * scaleY)));
+                const canvas = document.createElement('canvas');
+                canvas.width = sw;
+                canvas.height = sh;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) {
+                    resolve(dataUrl);
+                    return;
+                }
+                ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+                resolve(canvas.toDataURL('image/png'));
+            };
+            img.onerror = () => reject(new Error('Could not process captured screenshot.'));
+            img.src = dataUrl;
+        });
+    }
+
+    async function solveScreenCapture() {
+        if (isScanning) return;
+        const panelVisibility = root.style.visibility;
+        const countdownVisibility = journalCountdownBadge?.style.visibility;
+        let restored = false;
+        const restoreVisibility = () => {
+            if (restored) return;
+            restored = true;
+            root.style.visibility = panelVisibility;
+            if (journalCountdownBadge) journalCountdownBadge.style.visibility = countdownVisibility || '';
+        };
+
+        try {
+            root.style.visibility = 'hidden';
+            if (journalCountdownBadge) journalCountdownBadge.style.visibility = 'hidden';
+            const rect = await selectScreenRegion();
+            if (!rect) {
+                restoreVisibility();
+                return;
+            }
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const response = await safeSendMessage({ action: 'captureVisibleTab', url: location.href });
+            if (!response?.dataUrl || response.error) {
+                throw new Error(response?.error || 'Screenshot capture failed');
+            }
+            const cropped = await cropScreenshot(response.dataUrl, rect);
+            restoreVisibility();
+
+            isScanning = true;
+            isHidden = false;
+            isCollapsed = false;
+            isPanicHidden = false;
+            if (selectedTab === 'qa') selectedTab = selectedMode;
+            root.style.display = 'block';
+            render();
+            setLoading('Analyzing screen capture…');
+
+            const res = await apiRequest('/solve-capture', 'POST', {
+                image: cropped,
+                url: location.href,
+                prompt: capturePromptText,
+                language: captureLanguage || undefined,
+            });
+            if (!res.ok) {
+                const err = res.data || {};
+                const msg = typeof err.detail === 'string' ? err.detail : (err.detail?.message || err.message || 'Capture analysis error');
+                throw new Error(msg);
+            }
+            const data = (res.data || {}) as Record<string, string | undefined>;
+            const formatted = [{
+                type: data.type === 'code' || data.code ? 'code' : 'explain',
+                title: data.title || 'Screen Capture',
+                language: data.language || '',
+                approach: data.approach || '',
+                time_complexity: data.time_complexity || '',
+                space_complexity: data.space_complexity || '',
+                code: data.code || '',
+                question: data.title || 'Screen Capture Analysis',
+                answer: data.answer || '',
+                reasoning: data.approach || '',
+            }];
+            displayResults(formatted, data.provider || 'vision-capture');
+        } catch (error) {
+            restoreVisibility();
+            isHidden = false;
+            isCollapsed = false;
+            root.style.display = 'block';
+            render();
+            showError(`Capture Error: ${error.message}`);
+        } finally {
+            restoreVisibility();
+            isScanning = false;
+            updateScanControls();
+        }
+    }
+
     function showError(msg) {
+        void pushOverlayState({ error: String(msg || '') });
         const c = document.getElementById('assistant-results');
         if (c) {
             const errorDiv = document.createElement('div');
@@ -2943,27 +3731,34 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     function detectPracticeType() {
         if (selectedMode !== 'auto') return selectedMode;
+        const pageLocation = typeof location !== 'undefined' ? location : window?.location;
+        if (window.BrowserAssistantCoding?.getQuestion?.(document)?.type === 'code'
+            || (pageLocation && window.BrowserAssistantCoding?.getOnlineIdeQuestion?.(document, pageLocation))) return 'code';
         const hasInputs = document.querySelectorAll('input[type="radio"], input[type="checkbox"]').length > 0;
-        // textContent avoids expensive layout reflow (B12)
-        const upperText = (document.body.textContent || '').substring(0, 2000).toUpperCase();
+        const primaryRegion = typeof document.querySelector === 'function'
+            ? document.querySelector('main,article,[role="main"],[class*="question"],[class*="problem"]') : null;
+        const rawSample = (primaryRegion?.textContent || document.body.textContent || '').substring(0, 4000);
+        const upperText = rawSample.toUpperCase();
         const title = document.title.toUpperCase();
 
-        // Detect aptitude/math pages FIRST (before generic MCQ detection)
+        if (title.includes("CODING PRACTICE") || upperText.includes("CODING PRACTICE")) return "code";
+        if (upperText.includes("MCQ PRACTICE") || upperText.includes("QUIZ") || title.includes("MCQ")) return "mcq";
+
+        // Detect aptitude/math pages on question pages (not coding problems)
         const aptitudeKeywords = ["APTITUDE", "QUANTITATIVE", "PERCENTAGE", "PROFIT AND LOSS", "PROFIT & LOSS",
             "SIMPLE INTEREST", "COMPOUND INTEREST", "TIME AND WORK", "TIME & WORK", "TIME AND DISTANCE",
             "TIME & DISTANCE", "RATIO AND PROPORTION", "RATIO & PROPORTION", "AVERAGE", "MIXTURE",
             "ALLIGATION", "PROBABILITY", "PERMUTATION", "COMBINATION", "LOGARITHM", "ARITHMETIC",
             "NUMBER SYSTEM", "MENSURATION", "ALGEBRA", "TRIGONOMETRY", "GEOMETRY", "BOATS AND STREAMS",
-            "TRAINS", "PIPES AND CISTERN", "AGES", "CLOCK", "CALENDAR"];
+            "TRAINS", "PIPES AND CISTERN", "AGES", "CLOCK", "CALENDAR", "INTEGRAL", "DERIVATIVE",
+            "MATRIX", "DETERMINANT", "EIGENVALUE", "STATISTICS", "VARIANCE", "STANDARD DEVIATION"];
         const isAptitude = aptitudeKeywords.some(kw => upperText.includes(kw) || title.includes(kw));
         if (isAptitude) return "aptitude";
 
-        // Generic MCQ detection
+        // Generic MCQ / Code detection
         if (hasInputs) return "mcq";
-        if (upperText.includes("MCQ PRACTICE") || upperText.includes("QUIZ") || upperText.includes("MCQ")) return "mcq";
-        if (upperText.includes("CODING PRACTICE") || upperText.includes("CODING")) return "code";
-        if (title.includes("MCQ")) return "mcq";
-        if (title.includes("CODING")) return "code";
+        if (upperText.includes("MCQ")) return "mcq";
+        if (upperText.includes("CODING") || title.includes("CODING")) return "code";
         return "auto";
     }
 
@@ -2992,14 +3787,34 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     function scanPanelMarkup() {
+        const safePrompt = escapeHtml(capturePromptText);
         return `
             <section class="assistant-scan-panel" id="assistant-scan-panel" role="tabpanel" aria-labelledby="mode-${selectedTab === 'aptitude' ? 'apt' : selectedTab}">
                 <div class="assistant-btn-row">
                     <button class="assistant-btn" id="assistant-scan-btn">⚡ Scan (Text)</button>
                     <button class="assistant-btn secondary" id="assistant-vision-btn">⌁ Scan (Vision)</button>
                 </div>
+                <div class="assistant-capture-bar">
+                    <input class="assistant-capture-input" id="assistant-capture-prompt" type="text" maxlength="400"
+                           placeholder="Snip prompt (optional)…" value="${safePrompt}"
+                           aria-label="Optional prompt for screen snip">
+                    <select class="assistant-capture-lang" id="assistant-capture-lang" aria-label="Target language for snip">
+                        <option value="" ${captureLanguage === '' ? 'selected' : ''}>Auto</option>
+                        <option value="python" ${captureLanguage === 'python' ? 'selected' : ''}>Python</option>
+                        <option value="cpp" ${captureLanguage === 'cpp' ? 'selected' : ''}>C++</option>
+                        <option value="java" ${captureLanguage === 'java' ? 'selected' : ''}>Java</option>
+                        <option value="javascript" ${captureLanguage === 'javascript' ? 'selected' : ''}>JS</option>
+                        <option value="c" ${captureLanguage === 'c' ? 'selected' : ''}>C</option>
+                        <option value="csharp" ${captureLanguage === 'csharp' ? 'selected' : ''}>C#</option>
+                        <option value="go" ${captureLanguage === 'go' ? 'selected' : ''}>Go</option>
+                        <option value="rust" ${captureLanguage === 'rust' ? 'selected' : ''}>Rust</option>
+                        <option value="sql" ${captureLanguage === 'sql' ? 'selected' : ''}>SQL</option>
+                    </select>
+                    <button class="assistant-btn secondary assistant-capture-btn" id="assistant-capture-btn"
+                            type="button" title="Select a screen region to solve or explain (Alt+Shift+C)">✂ Snip</button>
+                </div>
                 <div class="assistant-body" id="assistant-results">
-                    <div class="assistant-placeholder">No results yet.<br><small>Press <kbd>\`</kbd> to open or <kbd>]</kbd> to close.</small></div>
+                    <div class="assistant-placeholder">No results yet.<br><small>Press <kbd>\`</kbd> to open, <kbd>⌥⇧C</kbd> to snip, or <kbd>⌃⇧H</kbd> to panic-hide.</small></div>
                 </div>
             </section>
         `;
@@ -3026,6 +3841,14 @@ function mountJournalCountdown(signal: AbortSignal) {
                 <div class="assistant-qa-latest" id="assistant-journal-list-clock" hidden></div>
                 <div class="assistant-qa-latest" id="assistant-automation-latest" aria-live="polite"></div>
                 <div id="assistant-journal-slot"></div>
+                <div class="assistant-capture-bar" style="margin-top:8px;">
+                    <label for="assistant-automation-speed" style="font-size:12px;font-weight:600;align-self:center;">Speed</label>
+                    <select class="assistant-capture-lang" id="assistant-automation-speed" aria-label="Automation completion speed">
+                        <option value="human" ${automationSpeed === 'human' ? 'selected' : ''}>Human (~55 WPM)</option>
+                        <option value="present" ${automationSpeed === 'present' ? 'selected' : ''}>Present (Fast)</option>
+                        <option value="instant" ${automationSpeed === 'instant' ? 'selected' : ''}>Instant</option>
+                    </select>
+                </div>
                 <div class="assistant-automation-actions assistant-qa-actions">
                     <button class="assistant-auto-btn start" id="assistant-auto-start-btn" aria-keyshortcuts="Alt+A Alt+Shift+A" title="Start automation (Alt + A)">▶ Start automation</button>
                     <button class="assistant-auto-btn" id="assistant-auto-pause-btn" aria-keyshortcuts="Alt+A Alt+Shift+A" title="Pause or resume (Alt + A)" disabled>Pause</button>
@@ -3036,11 +3859,19 @@ function mountJournalCountdown(signal: AbortSignal) {
                     <button class="assistant-auto-btn" id="assistant-select-answer-btn" aria-keyshortcuts="Shift+3" title="Select the correct answer without submitting (Shift + 3)">✓ Select answer only</button>
                 </div>
                 <p class="assistant-automation-status">Alt + A: Start / Pause / Resume · Shift + 4: answer and submit · Shift + 3: select without submitting</p>
+                <details class="assistant-qa-guide">
+                    <summary>How to start &amp; where it completes</summary>
+                    <ul>
+                        <li><strong>MCQ / Quiz (Alt + A):</strong> Start on <em>Start Practice</em> or any question → solves via <em>Next</em>, opens the next <em>MCQ Practice</em> / <em>Proceed</em> if present, or submits final quiz.</li>
+                        <li><strong>Course Coding Practice (Alt + A):</strong> Start on the practice list (<em>TESTCASES PASSED</em>) or inside any question with <em>← Coding Practice | ...</em> → solves all unsolved rows and stops when the practice completes.</li>
+                        <li><strong>Question Bank (/problems-set, Alt + A):</strong> Start on page 1 with <em>Not Attempted</em> &amp; <em>In Progress</em> shown → runs across numbered pages until the end. (Standalone <em>/question/...</em> solves only that question.)</li>
+                        <li><strong>Single question (Shift + 4 / Shift + 3):</strong> Answers only the screen shown (<em>Shift + 4</em> submits; <em>Shift + 3</em> selects only).</li>
+                    </ul>
+                </details>
                 <button class="assistant-auto-btn" id="assistant-export-question-btn">Export question details</button>
             </section>
         `;
     }
-
     function buildQuestionDiagnostic(doc) {
         const text = node => (node.textContent || '').replace(/\s+/g, ' ').trim();
         const prompts = [...doc.querySelectorAll('p,h1,h2,h3,h4,div,span')].filter(node =>
@@ -3072,9 +3903,52 @@ function mountJournalCountdown(signal: AbortSignal) {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
+    function pushOverlayState(extra: { results?: unknown[]; provider?: string; error?: string } = {}) {
+        const pageEl = document.getElementById('assistant-automation-page');
+        const qEl = document.getElementById('assistant-automation-question');
+        const latestEl = document.getElementById('assistant-automation-latest');
+        return apiRequest('/overlay/state', 'POST', {
+            ...extra,
+            qa: {
+                state: automation.state,
+                completed: automation.completed,
+                page: pageEl?.textContent || location.hostname || '—',
+                question: qEl?.textContent || '—',
+                latest: latestEl?.textContent || '',
+                error: automation.error || '',
+            },
+        }).catch(() => undefined);
+    }
+
+    chrome?.runtime?.onMessage?.addListener?.((request, sender, sendResponse) => {
+        if (sender?.id !== chrome.runtime.id || request?.action !== 'overlay:command') return false;
+        const cmd = request.command;
+        const mode = request.mode;
+        if (['auto', 'mcq', 'aptitude', 'code'].includes(mode)) {
+            selectedMode = mode;
+            selectedTab = mode;
+        }
+        const lang = typeof request.language === 'string' && request.language ? request.language : null;
+        if (cmd === 'scan_text') void scanPage();
+        else if (cmd === 'scan_vision') void visionScan(false, lang);
+        else if (cmd === 'qa_start') void startPracticeAutomation();
+        else if (cmd === 'qa_pause') pauseOrResumeAutomation();
+        else if (cmd === 'qa_stop') stopAutomation();
+        else if (cmd === 'qa_solve') startSingleQuestionAutomation();
+        else if (cmd === 'qa_select') startSelectAnswerAutomation();
+        else if (cmd === 'qa_speed' && ['human', 'present', 'instant'].includes(request.speed)) {
+            automationSpeed = request.speed;
+            chrome?.storage?.local?.set?.({ assistantAutomationSpeed: automationSpeed });
+        }
+        void pushOverlayState();
+        sendResponse?.({ ok: true });
+        return false;
+    });
+
     // ── Render ────────────────────────────────────────────────────────────────
     function render() {
         if (disposed) return;
+        if (isPanicHidden || isHidden) root.style.display = 'none';
         window.BrowserAssistantJournal?.detach();
         scheduleSurfaceTones();
         if (isCollapsed) {
@@ -3102,11 +3976,14 @@ function mountJournalCountdown(signal: AbortSignal) {
                 <div class="assistant-tab" id="assistant-panel">
                     <div class="assistant-header">
                         <div class="assistant-title-row">
-                            <span class="assistant-mark" aria-hidden="true">BA</span>
-                            <h3 class="assistant-title">Browser Assistant <span class="assistant-build">v${extensionVersion}</span></h3>
+                            ${isStealthMode ? '' : '<span class="assistant-mark" aria-hidden="true">BA</span>'}
+                            <h3 class="assistant-title">${isStealthMode ? 'Notes' : `Browser Assistant <span class="assistant-build">v${extensionVersion}</span>`}</h3>
                             ${statusDot}
                         </div>
                         <div class="assistant-header-actions">
+                            <button class="assistant-icon-btn ${isStealthMode ? 'active' : ''}" id="assistant-stealth-btn" type="button" aria-pressed="${isStealthMode}" aria-label="Toggle Stealth Mode" title="Stealth Mode (Alt+Shift+H) — translucent UI; use Separate Window when sharing a tab">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24M1 1l22 22"/></svg>
+                            </button>
                             <button class="assistant-icon-btn" id="assistant-history-btn" type="button" aria-label="Open Scan History" title="Scan History">
                                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3.5 2"/></svg>
                             </button>
@@ -3125,6 +4002,10 @@ function mountJournalCountdown(signal: AbortSignal) {
                             ? '<div class="assistant-body" id="assistant-results" aria-live="polite"></div>'
                             : selectedTab === 'qa' ? qaControlMarkup() : scanPanelMarkup()}
                     </div>
+                    <div class="assistant-footer-bar">
+                        <button class="assistant-footer-btn" id="assistant-restart-server-btn" type="button" title="Restart local Python server">↻ Restart Server</button>
+                        <button class="assistant-footer-btn" id="assistant-stop-server-btn" type="button" title="Stop local Python server">■ Stop Server</button>
+                    </div>
                 </div>
             `;
 
@@ -3136,12 +4017,53 @@ function mountJournalCountdown(signal: AbortSignal) {
             document.getElementById('mode-qa').onclick = () => selectTab('qa');
             bindTabKeyboardNavigation();
             document.getElementById('assistant-history-btn').onclick = openHistory;
+            document.getElementById('assistant-stealth-btn').onclick = toggleStealthMode;
+            document.getElementById('assistant-restart-server-btn')?.addEventListener('click', () => {
+                const btn = document.getElementById('assistant-restart-server-btn') as HTMLButtonElement | null;
+                if (btn) btn.disabled = true;
+                void apiRequest('/server/restart', 'POST', {}).then(res => {
+                    if (!res.ok) showError('Could not restart server.');
+                    else setTimeout(() => { void apiRequest('/health', 'GET').then(h => { serverOnline = h.ok; render(); }); }, 2500);
+                }).finally(() => { setTimeout(() => { if (btn) btn.disabled = false; }, 2500); });
+            });
+            document.getElementById('assistant-stop-server-btn')?.addEventListener('click', () => {
+                void apiRequest('/server/stop', 'POST', {}).then(() => {
+                    serverOnline = false;
+                    render();
+                });
+            });
             document.getElementById('assistant-scan-btn')?.addEventListener('click', scanPage);
             document.getElementById('assistant-vision-btn')?.addEventListener('click', () => { void visionScan(); });
+            document.getElementById('assistant-capture-btn')?.addEventListener('click', () => { void solveScreenCapture(); });
+            const captureLang = document.getElementById('assistant-capture-lang') as HTMLSelectElement | null;
+            if (captureLang) {
+                captureLang.onchange = () => { captureLanguage = captureLang.value; };
+            }
+            const captureInput = document.getElementById('assistant-capture-prompt') as HTMLInputElement | null;
+            if (captureInput) {
+                captureInput.oninput = () => { capturePromptText = captureInput.value; };
+                captureInput.onkeydown = (event) => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        void solveScreenCapture();
+                    }
+                };
+            }
             document.getElementById('assistant-auto-start-btn')?.addEventListener('click', () => void startPracticeAutomation());
             document.getElementById('assistant-single-solve-btn')?.addEventListener('click', startSingleQuestionAutomation);
             document.getElementById('assistant-select-answer-btn')?.addEventListener('click', startSelectAnswerAutomation);
             document.getElementById('assistant-export-question-btn')?.addEventListener('click', exportQuestionDiagnostic);
+            const speedSelect = document.getElementById('assistant-automation-speed') as HTMLSelectElement | null;
+            if (speedSelect) {
+                speedSelect.onchange = () => {
+                    const val = speedSelect.value;
+                    if (val === 'human' || val === 'present' || val === 'instant') {
+                        automationSpeed = val;
+                        chrome?.storage?.local?.set?.({ assistantAutomationSpeed: val });
+                        void pushOverlayState();
+                    }
+                };
+            }
             document.getElementById('assistant-auto-pause-btn')?.addEventListener('click', pauseOrResumeAutomation);
             document.getElementById('assistant-auto-stop-btn')?.addEventListener('click', () => stopAutomation());
             updateAutomationUI();
@@ -3150,14 +4072,17 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (isScanning) {
                 const textScan = document.getElementById('assistant-scan-btn') as HTMLButtonElement;
                 const visionScanButton = document.getElementById('assistant-vision-btn') as HTMLButtonElement;
+                const captureButton = document.getElementById('assistant-capture-btn') as HTMLButtonElement;
                 if (textScan) textScan.disabled = true;
                 if (visionScanButton) visionScanButton.disabled = true;
+                if (captureButton) captureButton.disabled = true;
             }
         }
     }
 
     // ── Display results ───────────────────────────────────────────────────────
     function displayResults(results, provider) {
+        void pushOverlayState({ results: Array.isArray(results) ? results : [], provider: provider || '', error: '' });
         isHistoryOpen = false;
         // A scan may be launched with a keyboard shortcut while QA Control is
         // visible. Show that result in the active scan surface without touching
@@ -3346,17 +4271,42 @@ function mountJournalCountdown(signal: AbortSignal) {
         const reopen = sessionStorage.getItem('browserAssistantReopenAfterUpdate');
         reopenedAfterUpdate = reopen !== null;
         sessionStorage.removeItem('browserAssistantReopenAfterUpdate');
-        if (reopen === 'true') {isCollapsed=false;selectedTab='qa';automation.state='UPDATED';}
+        if (reopen === 'true') {isHidden=false;isCollapsed=false;selectedTab='qa';root.style.display='block';automation.state='UPDATED';}
         else if (reopen && reopen !== 'false') {
             const state = JSON.parse(reopen);
             isCollapsed = state.isCollapsed !== false;
-            isHidden = state.isHidden === true;
+            isHidden = state.isHidden !== false;
             if (['auto','mcq','aptitude','code','qa'].includes(state.selectedTab)) selectedTab = state.selectedTab;
             if (['auto','mcq','aptitude','code'].includes(state.selectedMode)) selectedMode = state.selectedMode;
-            if (isHidden) root.style.display = 'none';
+            root.style.display = isHidden ? 'none' : 'block';
             automation.state = 'UPDATED';
         }
     } catch {}
+    if (isHidden) root.style.display = 'none';
+    chrome?.storage?.local?.get?.(['assistantStealthMode', 'assistantGlobalHide', 'assistantAutomationSpeed'], (stored) => {
+        const savedSpeed = stored?.assistantAutomationSpeed;
+        if (savedSpeed === 'human' || savedSpeed === 'present' || savedSpeed === 'instant') {
+            automationSpeed = savedSpeed;
+        }
+        if (stored && typeof stored.assistantStealthMode === 'boolean') {
+            isStealthMode = stored.assistantStealthMode;
+            applyStealthClass();
+            if (!isHidden && !stored.assistantGlobalHide) render();
+        }
+        if (stored && stored.assistantGlobalHide === true) {
+            applyPanicHide(true);
+        }
+    });
+    chrome?.storage?.local?.onChanged?.addListener?.((changes) => {
+        if (changes.assistantGlobalHide && typeof changes.assistantGlobalHide.newValue === 'boolean') {
+            applyPanicHide(changes.assistantGlobalHide.newValue);
+        }
+        if (changes.assistantStealthMode && typeof changes.assistantStealthMode.newValue === 'boolean') {
+            isStealthMode = changes.assistantStealthMode.newValue;
+            applyStealthClass();
+            if (!isHidden && !isPanicHidden) render();
+        }
+    });
     render();
     void syncDetachedPanel();
     requestWorkspaceUpdate();
