@@ -2,6 +2,7 @@ param(
     [switch]$NoBrowser,
     [switch]$Restart,
     [switch]$Stop,
+    [switch]$Toggle,
     [switch]$Overlay,
     [switch]$Notify
 )
@@ -70,6 +71,17 @@ function Stop-AssistantBackend {
 }
 
 try {
+    if ($Toggle) {
+        $overlayRunning = @(Get-CimInstance Win32_Process -Filter "Name like 'python%'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like '*stealth_overlay.py*' -or ($_.CommandLine -like '*Browser-Assistant*' -and $_.CommandLine -like '*main.py*') }).Count -gt 0
+        if ($overlayRunning -or (Test-AssistantBackend)) {
+            $Stop = $true
+        } else {
+            $NoBrowser = $true
+            $Overlay = $true
+        }
+    }
+
     if ($Stop) {
         Stop-AssistantBackend
         if ($Notify) {
