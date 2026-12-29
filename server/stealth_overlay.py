@@ -46,6 +46,7 @@ HOTKEY_QA_AUTO = 8     # Ctrl+\ (2 keys, no Alt)
 HOTKEY_QA_STOP = 9     # Ctrl+] (2 keys, no Alt)
 HOTKEY_SPEED = 10      # Ctrl+Space
 HOTKEY_TYPE_APP = 11   # Ctrl+Alt+W
+HOTKEY_AUTO_SOLVE_TYPE = 12  # Ctrl+Alt+D
 VK_SPACE = 0x20
 VK_SEMICOLON = 0xBA
 VK_BACKSLASH = 0xDC
@@ -343,9 +344,14 @@ class StealthOverlayApp:
         qa_row3 = tk.Frame(self.qa_frame, bg=self.bg)
         qa_row3.pack(fill="x", pady=(0, 6))
         tk.Button(
-            qa_row3, text="⌨ Type Answer into Active App (Ctrl+Alt+W)", command=self.type_into_active_app,
+            qa_row3, text="⚡ Auto Solve & Type (Ctrl+Alt+D)", command=lambda: self.capture_and_solve(auto_type=True),
             bg="#111315", fg="#ffffff", relief="flat", pady=5, font=("Segoe UI", 8, "bold"), bd=0,
-        ).pack(fill="x")
+        ).pack(side="left", expand=True, fill="x", padx=(0, 3))
+        tk.Button(
+            qa_row3, text="⌨ Type Answer (Ctrl+Alt+W)", command=self.type_into_active_app,
+            bg=self.bg, fg=self.fg, relief="flat", pady=5, font=("Segoe UI", 8, "bold"), bd=0,
+            highlightthickness=1, highlightbackground="#cbd5e1",
+        ).pack(side="left", expand=True, fill="x", padx=(3, 0))
 
         speed_row = tk.Frame(self.qa_frame, bg=self.bg)
         speed_row.pack(fill="x")
@@ -586,6 +592,7 @@ class StealthOverlayApp:
             user32.RegisterHotKey(None, HOTKEY_QA_AUTO, mods_ctrl, VK_BACKSLASH)
             user32.RegisterHotKey(None, HOTKEY_QA_STOP, mods_ctrl, VK_RBRACKET)
             user32.RegisterHotKey(None, HOTKEY_TYPE_APP, mods, ord("W"))
+            user32.RegisterHotKey(None, HOTKEY_AUTO_SOLVE_TYPE, mods, ord("D"))
             user32.RegisterHotKey(None, HOTKEY_SPEED, mods_ctrl, VK_SPACE)
             msg = wintypes.MSG()
             try:
@@ -612,13 +619,15 @@ class StealthOverlayApp:
                             self.root.after(0, lambda: self.send_command("qa_stop"))
                         elif hotkey_id == HOTKEY_TYPE_APP:
                             self.root.after(0, self.type_into_active_app)
+                        elif hotkey_id == HOTKEY_AUTO_SOLVE_TYPE:
+                            self.root.after(0, lambda: self.capture_and_solve(auto_type=True))
                         elif hotkey_id == HOTKEY_SPEED:
                             self.root.after(0, self.set_human_speed)
             finally:
                 for hid in (
                     HOTKEY_CAPTURE, HOTKEY_TOGGLE, HOTKEY_COPY, HOTKEY_SCAN_TEXT,
                     HOTKEY_SCAN_VISION, HOTKEY_QA_SOLVE, HOTKEY_QA_SELECT,
-                    HOTKEY_QA_AUTO, HOTKEY_QA_STOP, HOTKEY_TYPE_APP, HOTKEY_SPEED,
+                    HOTKEY_QA_AUTO, HOTKEY_QA_STOP, HOTKEY_TYPE_APP, HOTKEY_AUTO_SOLVE_TYPE, HOTKEY_SPEED,
                 ):
                     user32.UnregisterHotKey(None, hid)
 
@@ -642,14 +651,14 @@ class StealthOverlayApp:
         self.root.clipboard_append(text)
         self.status_var.set("Copied to clipboard.")
 
-    def capture_and_solve(self) -> None:
+    def capture_and_solve(self, auto_type: bool = False) -> None:
         if self.busy:
             return
         if not self.overlay_visible:
             self.toggle_visibility()
         self.busy = True
         self.capture_btn.config(state="disabled")
-        self.status_var.set("Capturing screen & analyzing...")
+        self.status_var.set("Analyzing screen..." if not auto_type else "Auto Solve & Type: analyzing screen...")
         prompt = self.prompt_entry.get().strip()
         lang = self._selected_language()
 
@@ -671,7 +680,7 @@ class StealthOverlayApp:
                 req = urllib.request.Request(f"{self.server_url}/solve-capture", data=body, headers=self._headers(), method="POST")
                 with urllib.request.urlopen(req, timeout=180) as resp:
                     payload = json.loads(resp.read().decode("utf-8"))
-                self.root.after(0, lambda: self._render_result(payload))
+                self.root.after(0, lambda: self._render_result(payload, auto_type=auto_type))
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")
                 self.root.after(0, lambda: self._render_error(f"HTTP {exc.code}: {detail}"))
@@ -719,7 +728,7 @@ class StealthOverlayApp:
         self.output.delete("1.0", "end")
         self.output.insert("1.0", "\n\n".join(parts))
 
-    def _render_result(self, payload: dict) -> None:
+    def _render_result(self, payload: dict, auto_type: bool = False) -> None:
         self.busy = False
         self.capture_btn.config(state="normal")
         raw_files = payload.get("files") or []
@@ -728,6 +737,8 @@ class StealthOverlayApp:
             self._render_file_pills(raw_files, approach=approach)
             self._select_file(0, approach=approach)
             self.status_var.set(f"Ready ({len(raw_files)} files separated).")
+            if auto_type and self.last_code:
+                self.type_into_active_app()
             return
         self._render_file_pills([])
         self.last_code = (payload.get("code") or "").strip()
@@ -746,6 +757,8 @@ class StealthOverlayApp:
         self.output.delete("1.0", "end")
         self.output.insert("1.0", "\n\n".join(parts) or "No answer returned.")
         self.status_var.set("Ready.")
+        if auto_type and (self.last_code or payload.get("answer")):
+            self.type_into_active_app()
 
     def _render_error(self, message: str) -> None:
         self.busy = False
