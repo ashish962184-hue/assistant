@@ -151,6 +151,8 @@ class StealthOverlayApp:
         self.last_updated_at = 0.0
         self.typing_stop = threading.Event()
         self.typing_active = False
+        self.current_files: list[dict] = []
+        self.file_buttons: list[tk.Button] = []
 
         self.root = tk.Tk()
         self.root.title("Notes")
@@ -401,6 +403,9 @@ class StealthOverlayApp:
             relief="flat", padx=10, pady=10, font=("Consolas", 10),
         )
         self.output.pack(fill="both", expand=True, padx=12, pady=(4, 4))
+
+        # Dynamic per-file pill bar (shown when backend/web solution spans multiple files)
+        self.files_bar = tk.Frame(self.root, bg=self.bg, padx=12, pady=2)
 
         self.select_tab("auto")
 
@@ -675,20 +680,69 @@ class StealthOverlayApp:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _render_file_pills(self, files: list[dict], approach: str = "") -> None:
+        for btn in self.file_buttons:
+            btn.destroy()
+        self.file_buttons.clear()
+        self.current_files = files
+        if len(files) > 1:
+            self.files_bar.pack(fill="x", before=self.output)
+            for idx, f in enumerate(files):
+                fname = f.get("filename") or f"File {idx + 1}"
+                btn = tk.Button(
+                    self.files_bar, text=fname,
+                    command=lambda i=idx, a=approach: self._select_file(i, a),
+                    bg=self.bg, fg=self.fg, relief="flat", padx=8, pady=3,
+                    font=("Segoe UI", 8, "bold"), bd=0,
+                    highlightthickness=1, highlightbackground="#cbd5e1",
+                )
+                btn.pack(side="left", padx=(0, 4))
+                self.file_buttons.append(btn)
+        else:
+            self.files_bar.pack_forget()
+
+    def _select_file(self, index: int, approach: str = "") -> None:
+        if index < 0 or index >= len(self.current_files):
+            return
+        for i, btn in enumerate(self.file_buttons):
+            active = i == index
+            btn.configure(bg="#111315" if active else self.bg, fg="#ffffff" if active else self.fg)
+        entry = self.current_files[index]
+        code = (entry.get("code") or "").strip()
+        fname = entry.get("filename") or "file"
+        lang_label = (entry.get("language") or "code").upper()
+        self.last_code = code
+        parts = []
+        if approach:
+            parts.append(f"Fix / Approach: {approach}")
+        parts.append(f"File: {fname}  [{lang_label}]\n\n{code}")
+        self.output.delete("1.0", "end")
+        self.output.insert("1.0", "\n\n".join(parts))
+
     def _render_result(self, payload: dict) -> None:
         self.busy = False
         self.capture_btn.config(state="normal")
+        raw_files = payload.get("files") or []
+        approach = (payload.get("approach") or "").strip()
+        if isinstance(raw_files, list) and raw_files:
+            self._render_file_pills(raw_files, approach=approach)
+            self._select_file(0, approach=approach)
+            self.status_var.set(f"Ready ({len(raw_files)} files separated).")
+            return
+        self._render_file_pills([])
         self.last_code = (payload.get("code") or "").strip()
         parts = []
         if self.last_code:
             lang_label = (payload.get("language") or "code").upper()
             comp = " | ".join(filter(None, [payload.get("time_complexity"), payload.get("space_complexity")]))
             header = f"[{lang_label}]" + (f"  ({comp})" if comp else "")
+            if approach:
+                parts.append(f"Fix / Approach: {approach}")
             parts.append(f"{header}\n\n{self.last_code}")
         elif payload.get("answer"):
             parts.append(f"Answer:\n{str(payload['answer']).strip()}")
-        elif payload.get("approach"):
-            parts.append(f"Answer:\n{str(payload['approach']).strip()}")
+        elif approach:
+            parts.append(f"Answer:\n{approach}")
         self.output.delete("1.0", "end")
         self.output.insert("1.0", "\n\n".join(parts) or "No answer returned.")
         self.status_var.set("Ready.")

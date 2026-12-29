@@ -1794,24 +1794,27 @@ async def solve_vision(content: VisionContent):
 
 
 CAPTURE_SYSTEM_PROMPT = (
-    "You are an expert technical and visual screen assistant. Analyze the captured screenshot "
-    "and any user instruction. Return ONLY valid JSON with these keys:\n"
-    '  "type": "code" if it is a coding/algorithm/debugging problem, otherwise "explain"\n'
-    '  "title": short 3-8 word title of the problem or visual prompt\n'
-    '  "language": target programming language (e.g. "python", "cpp", "javascript") if code, else ""\n'
-    '  "approach": concise intuition and step-by-step approach (or direct summary)\n'
+    "You are an expert real-time coding & screen debugging assistant. Analyze EVERYTHING visible in the screenshot "
+    "(problem statement, constraints, examples, starter/user code in the editor, terminal errors, compiler errors, "
+    "runtime tracebacks, or failing testcases). Return ONLY valid JSON with these keys:\n"
+    '  "type": "code" if fixing/writing code, otherwise "explain"\n'
+    '  "title": short 3-8 word title of the problem or error\n'
+    '  "language": target programming language (e.g. "python", "cpp", "javascript", "java") if code, else ""\n'
+    '  "approach": 1-2 concise sentences: if an error/failing test is shown, state the exact bug & fix; otherwise state the algorithm\n'
     '  "time_complexity": Big-O time complexity if applicable, else ""\n'
     '  "space_complexity": Big-O space complexity if applicable, else ""\n'
-    '  "code": clean, complete, well-structured solution code with ZERO comments (no //, #, or /* */ comments)\n'
-    '  "answer": clear direct answer and explanation of key edge cases or concepts\n'
-    "CRITICAL CODE RULES:\n"
-    "- If a code editor with starter code, class name (exact casing, e.g. `class solution` vs `class Solution`), "
-    "helper structs/classes (e.g. `Node`), or function signature is visible in the screenshot, you MUST preserve "
-    "that exact starter template, class/method names, parameter types, and return type.\n"
-    "- Do NOT invent a `main()` function, stdin/stdout reading, or a different class/function signature when a starter template is shown.\n"
-    "- Write simple, clean, basic, easy-to-read code (avoid competitive-programming boilerplate like `ios::sync_with_stdio`, macros, or unnecessary templates).\n"
-    "- Only write a full standalone program if the editor is empty or explicitly requires full input/output.\n"
-    "Only cite code, errors, diagrams, or text you can actually read in the screenshot."
+    '  "code": complete, bug-free, working code (for single-file problems) with ZERO comments (no //, #, or /* */) and NO placeholders\n'
+    '  "files": optional array of {"filename": "app.js", "language": "javascript", "code": "..."} when the project/answer spans MULTIPLE files; keep empty [] for single-file problems\n'
+    '  "answer": clear direct answer and explanation of what was fixed or why it works\n'
+    "CRITICAL RULES:\n"
+    "- MULTI-FILE SEPARATION: For backend/web/full-stack problems with multiple files (e.g. app.js, server.js, routes.js, index.html, styles.css), "
+    "NEVER mash multiple files together into one \"code\" string. Put each file as its own separate entry in \"files\" with its exact \"filename\" and clean comment-free \"code\".\n"
+    "- ERROR / FAILING TESTCASE MODE: If a compiler error, runtime traceback, or Wrong Answer (Output vs Expected) is visible, "
+    "diagnose the exact line/logic bug in the visible code and fix ONLY what is broken while keeping the working structure.\n"
+    "- STARTER PRESERVATION: If starter code, class name (exact casing, e.g. `class solution` vs `class Solution`), "
+    "helper structs (e.g. `Node`), or method signature is visible, preserve that exact template, types, and return type.\n"
+    "- ACCURACY: Verify edge cases (empty/null, 1 element, negatives, overflow, 0-vs-1 indexing) and syntax before responding.\n"
+    "- Write simple, clean, basic code (no `ios::sync_with_stdio`, macros, or unnecessary templates). Never invent generic fluff."
 )
 
 
@@ -2052,6 +2055,34 @@ async def _solve_capture(content: CaptureContent):
             "answer": (raw_text or "").strip(),
         }
 
+    def finalize_capture_payload(raw_text: str) -> dict:
+        payload = parse_capture_payload(raw_text)
+        raw_files = payload.get("files")
+        if isinstance(raw_files, list) and raw_files:
+            cleaned_files = []
+            for entry in raw_files:
+                if not isinstance(entry, dict) or not entry.get("code"):
+                    continue
+                fname = str(entry.get("filename") or "file").strip()
+                flang = normalize_language(str(entry.get("language") or payload.get("language") or content.language or ""))
+                fcode = strip_code_comments(str(entry["code"]), flang or "")
+                if flang and flang != "web":
+                    validate_code_completeness(fcode)
+                    validate_code_syntax(fcode, flang)
+                cleaned_files.append({"filename": fname, "language": flang or "", "code": fcode})
+            payload["files"] = cleaned_files
+            if cleaned_files and not payload.get("code"):
+                payload["code"] = cleaned_files[0]["code"]
+                payload["language"] = cleaned_files[0]["language"]
+        elif payload.get("code"):
+            lang = normalize_language(str(payload.get("language") or content.language or ""))
+            cleaned_code = strip_code_comments(str(payload["code"]), lang or "")
+            payload["code"] = cleaned_code
+            if lang and lang != "web":
+                validate_code_completeness(cleaned_code)
+                validate_code_syntax(cleaned_code, lang)
+        return payload
+
     for vision_model in VISION_MODELS:
         if not clients:
             break
@@ -2069,7 +2100,7 @@ async def _solve_capture(content: CaptureContent):
                         lambda c=client, m=vision_model: c.chat.completions.create(
                             model=m,
                             messages=messages,
-                            temperature=0.1,
+                            temperature=0.0,
                             max_completion_tokens=4096,
                         ),
                     ),
@@ -2078,9 +2109,29 @@ async def _solve_capture(content: CaptureContent):
                 raw = completion.choices[0].message.content or ""
                 if not raw.strip():
                     continue
-                payload = parse_capture_payload(raw)
-                if payload.get("code"):
-                    payload["code"] = strip_code_comments(str(payload["code"]), str(payload.get("language") or ""))
+                try:
+                    payload = finalize_capture_payload(raw)
+                except ValueError as val_exc:
+                    # Auto-repair syntax/completeness once on the same model
+                    repair_msgs = [
+                        *messages,
+                        {"role": "assistant", "content": raw},
+                        {"role": "user", "content": f"Your code failed validation ({val_exc}). Fix the syntax/completeness error and return ONLY the corrected valid JSON."},
+                    ]
+                    repair_completion = await asyncio.wait_for(
+                        loop.run_in_executor(
+                            None,
+                            lambda c=client, m=vision_model: c.chat.completions.create(
+                                model=m,
+                                messages=repair_msgs,
+                                temperature=0.0,
+                                max_completion_tokens=4096,
+                            ),
+                        ),
+                        timeout=60.0,
+                    )
+                    repaired_raw = repair_completion.choices[0].message.content or ""
+                    payload = finalize_capture_payload(repaired_raw)
                 payload["provider"] = f"groq-vision ({vision_model})"
                 return {k: (redact(v, _secret_values()) if isinstance(v, str) else v) for k, v in payload.items()}
             except Exception as exc:
@@ -2089,11 +2140,18 @@ async def _solve_capture(content: CaptureContent):
     if _gemini_keys:
         gemini_model = os.getenv("GEMINI_VISION_MODEL", GEMINI_MODEL)
         try:
-            raw = await try_gemini(messages, model=gemini_model, temperature=0.1, _token_limit=4096)
+            raw = await try_gemini(messages, model=gemini_model, temperature=0.0, _token_limit=4096)
             if raw and raw.strip():
-                payload = parse_capture_payload(raw)
-                if payload.get("code"):
-                    payload["code"] = strip_code_comments(str(payload["code"]), str(payload.get("language") or ""))
+                try:
+                    payload = finalize_capture_payload(raw)
+                except ValueError as val_exc:
+                    repair_msgs = [
+                        *messages,
+                        {"role": "assistant", "content": raw},
+                        {"role": "user", "content": f"Your code failed validation ({val_exc}). Fix the syntax/completeness error and return ONLY the corrected valid JSON."},
+                    ]
+                    repaired_raw = await try_gemini(repair_msgs, model=gemini_model, temperature=0.0, _token_limit=4096)
+                    payload = finalize_capture_payload(repaired_raw)
                 payload["provider"] = f"gemini-vision ({gemini_model})"
                 return {k: (redact(v, _secret_values()) if isinstance(v, str) else v) for k, v in payload.items()}
         except Exception as exc:

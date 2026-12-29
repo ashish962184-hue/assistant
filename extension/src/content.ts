@@ -3601,19 +3601,34 @@ function mountJournalCountdown(signal: AbortSignal) {
                 const msg = typeof err.detail === 'string' ? err.detail : (err.detail?.message || err.message || 'Capture analysis error');
                 throw new Error(msg);
             }
-            const data = (res.data || {}) as Record<string, string | undefined>;
-            const formatted = [{
-                type: data.type === 'code' || data.code ? 'code' : 'explain',
-                title: data.title || 'Screen Capture',
-                language: data.language || '',
-                approach: data.approach || '',
-                time_complexity: data.time_complexity || '',
-                space_complexity: data.space_complexity || '',
-                code: data.code || '',
-                question: data.title || 'Screen Capture Analysis',
-                answer: data.answer || '',
-                reasoning: data.approach || '',
-            }];
+            const data = (res.data || {}) as {
+                type?: string; title?: string; language?: string; approach?: string;
+                time_complexity?: string; space_complexity?: string; code?: string;
+                answer?: string; provider?: string;
+                files?: Array<{ filename?: string; language?: string; code?: string }>;
+            };
+            const formatted = Array.isArray(data.files) && data.files.length > 0
+                ? data.files.map((f, idx) => ({
+                    type: 'code',
+                    title: f.filename || `File ${idx + 1}`,
+                    language: f.language || data.language || '',
+                    approach: idx === 0 ? (data.approach || '') : '',
+                    time_complexity: idx === 0 ? (data.time_complexity || '') : '',
+                    space_complexity: idx === 0 ? (data.space_complexity || '') : '',
+                    code: f.code || '',
+                }))
+                : [{
+                    type: data.type === 'code' || data.code ? 'code' : 'explain',
+                    title: data.title || 'Screen Capture',
+                    language: data.language || '',
+                    approach: data.approach || '',
+                    time_complexity: data.time_complexity || '',
+                    space_complexity: data.space_complexity || '',
+                    code: data.code || '',
+                    question: data.title || 'Screen Capture Analysis',
+                    answer: data.answer || '',
+                    reasoning: data.approach || '',
+                }];
             displayResults(formatted, data.provider || 'vision-capture');
         } catch (error) {
             restoreVisibility();

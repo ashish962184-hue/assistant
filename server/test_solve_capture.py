@@ -110,6 +110,33 @@ class SolveCaptureTests(unittest.TestCase):
         self.assertNotIn("/* block */", cleaned)
         self.assertNotIn("// end", cleaned)
 
+    def test_solve_capture_separates_multiple_files_and_strips_comments(self):
+        client = TestClient(server_main.app)
+        fake_payload = json.dumps({
+            "type": "code",
+            "title": "Express Backend",
+            "language": "javascript",
+            "approach": "Added GET /todos route in app.js and query in db.js.",
+            "files": [
+                {"filename": "app.js", "language": "javascript", "code": "// route\nconst express = require('express');\nmodule.exports = express();"},
+                {"filename": "db.js", "language": "javascript", "code": "/* db */\nconst sqlite3 = require('sqlite3');\nmodule.exports = sqlite3;"},
+            ],
+            "code": "",
+            "answer": "Separated into app.js and db.js.",
+        })
+        with patch.object(server_main, "_gemini_keys", ["fake-key"]), \
+             patch.object(server_main, "_groq_clients", []), \
+             patch.object(server_main, "try_gemini", new=AsyncMock(return_value=fake_payload)):
+            res = client.post("/solve-capture", json={"image": make_png_data_url(), "mode": "code"})
+
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(len(body["files"]), 2)
+        self.assertEqual(body["files"][0]["filename"], "app.js")
+        self.assertEqual(body["files"][1]["filename"], "db.js")
+        self.assertNotIn("// route", body["files"][0]["code"])
+        self.assertNotIn("/* db */", body["files"][1]["code"])
+
 
 if __name__ == "__main__":
     unittest.main()
