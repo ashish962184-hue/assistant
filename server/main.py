@@ -292,6 +292,7 @@ class CaptureContent(BaseModel):
     url: str = ""
     prompt: str = ""
     language: str | None = None
+    mode: Literal["auto", "mcq", "aptitude", "code"] = "auto"
 
     @field_validator("prompt")
     @classmethod
@@ -1803,6 +1804,13 @@ CAPTURE_SYSTEM_PROMPT = (
     '  "space_complexity": Big-O space complexity if applicable, else ""\n'
     '  "code": clean, complete, well-structured solution code with ZERO comments (no //, #, or /* */ comments)\n'
     '  "answer": clear direct answer and explanation of key edge cases or concepts\n'
+    "CRITICAL CODE RULES:\n"
+    "- If a code editor with starter code, class name (exact casing, e.g. `class solution` vs `class Solution`), "
+    "helper structs/classes (e.g. `Node`), or function signature is visible in the screenshot, you MUST preserve "
+    "that exact starter template, class/method names, parameter types, and return type.\n"
+    "- Do NOT invent a `main()` function, stdin/stdout reading, or a different class/function signature when a starter template is shown.\n"
+    "- Write simple, clean, basic, easy-to-read code (avoid competitive-programming boilerplate like `ios::sync_with_stdio`, macros, or unnecessary templates).\n"
+    "- Only write a full standalone program if the editor is empty or explicitly requires full input/output.\n"
     "Only cite code, errors, diagrams, or text you can actually read in the screenshot."
 )
 
@@ -1997,7 +2005,15 @@ async def _solve_capture(content: CaptureContent):
     if not clients and not _gemini_keys:
         raise HTTPException(status_code=503, detail="No vision provider configured - set GROQ_API_KEY or GEMINI_API_KEY in .env")
 
-    user_prompt = content.prompt or "Analyze this screenshot. If it shows a coding problem or error, provide the approach, complexity, clean solution code, and explanation. Otherwise answer and explain clearly."
+    mode_hints = {
+        "mcq": "This is a Multiple Choice Question (MCQ). Identify the exact correct option letter and option text clearly.",
+        "aptitude": "This is a Math / Aptitude problem. Solve step-by-step and state the exact final numerical/symbolic answer clearly.",
+        "code": "This is a Coding problem. Read the visible editor starter code and preserve its exact class name, method signature, types, and structure. Provide clean, comment-free code.",
+        "auto": "Analyze this screenshot. If it shows a coding problem, preserve any visible editor starter code/signature exactly and provide clean comment-free code; if MCQ or math, give the exact answer clearly.",
+    }
+    user_prompt = content.prompt or mode_hints.get(content.mode, mode_hints["auto"])
+    if content.prompt and content.mode != "auto":
+        user_prompt = f"[{content.mode.upper()}] {content.prompt}"
     if content.language:
         user_prompt += f"\nPreferred programming language: {content.language}."
 

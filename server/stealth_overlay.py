@@ -36,16 +36,76 @@ MOD_NOREPEAT = 0x4000
 WM_HOTKEY = 0x0312
 
 HOTKEY_CAPTURE = 1     # Ctrl+Alt+S
-HOTKEY_TOGGLE = 2      # Ctrl+Alt+H
+HOTKEY_TOGGLE = 2      # Ctrl+; (2 keys, no Alt)
 HOTKEY_COPY = 3        # Ctrl+Alt+C
 HOTKEY_SCAN_TEXT = 4   # Ctrl+Alt+T
 HOTKEY_SCAN_VISION = 5 # Ctrl+Alt+V
 HOTKEY_QA_SOLVE = 6    # Ctrl+Alt+4
 HOTKEY_QA_SELECT = 7   # Ctrl+Alt+3
-HOTKEY_QA_AUTO = 8     # Ctrl+Alt+A
-HOTKEY_QA_STOP = 9     # Ctrl+Alt+X
+HOTKEY_QA_AUTO = 8     # Ctrl+\ (2 keys, no Alt)
+HOTKEY_QA_STOP = 9     # Ctrl+] (2 keys, no Alt)
 HOTKEY_SPEED = 10      # Ctrl+Space
+HOTKEY_TYPE_APP = 11   # Ctrl+Alt+W
 VK_SPACE = 0x20
+VK_SEMICOLON = 0xBA
+VK_BACKSLASH = 0xDC
+VK_RBRACKET = 0xDD
+
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+VK_RETURN = 0x0D
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("ki", _KEYBDINPUT), ("padding", ctypes.c_byte * 32)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("union", _INPUT_UNION)]
+
+
+def send_unicode_char(ch: str) -> None:
+    """Send a single character to whichever app currently has keyboard focus on Windows."""
+    if sys.platform != "win32":
+        return
+    import time
+    user32 = ctypes.windll.user32
+    if ch == "\n":
+        down = _INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=VK_RETURN, wScan=0, dwFlags=0)))
+        up = _INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=VK_RETURN, wScan=0, dwFlags=KEYEVENTF_KEYUP)))
+    else:
+        code = ord(ch)
+        down = _INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=0, wScan=code, dwFlags=KEYEVENTF_UNICODE)))
+        up = _INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=0, wScan=code, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)))
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT))
+    time.sleep(0.008)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(_INPUT))
+
+
+def wait_for_modifiers_release(timeout_sec: float = 2.0) -> None:
+    """Wait until Ctrl/Alt are released so SendInput never sends Ctrl+Alt+<char>."""
+    if sys.platform != "win32":
+        return
+    import time
+    user32 = ctypes.windll.user32
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        ctrl_down = (user32.GetAsyncKeyState(0x11) & 0x8000) != 0
+        alt_down = (user32.GetAsyncKeyState(0x12) & 0x8000) != 0
+        if not ctrl_down and not alt_down:
+            return
+        time.sleep(0.03)
 
 
 def _get_hwnd(window: tk.Tk) -> int:
@@ -89,6 +149,8 @@ class StealthOverlayApp:
         self.selected_tab = "auto"   # auto | mcq | aptitude | code | qa
         self.selected_mode = "auto"  # auto | mcq | aptitude | code
         self.last_updated_at = 0.0
+        self.typing_stop = threading.Event()
+        self.typing_active = False
 
         self.root = tk.Tk()
         self.root.title("Notes")
@@ -276,6 +338,13 @@ class StealthOverlayApp:
             bg=self.card, fg=self.fg, relief="flat", pady=5, font=("Segoe UI", 8), bd=0,
         ).pack(side="left", expand=True, fill="x", padx=(3, 0))
 
+        qa_row3 = tk.Frame(self.qa_frame, bg=self.bg)
+        qa_row3.pack(fill="x", pady=(0, 6))
+        tk.Button(
+            qa_row3, text="⌨ Type Answer into Active App (Ctrl+Alt+W)", command=self.type_into_active_app,
+            bg="#111315", fg="#ffffff", relief="flat", pady=5, font=("Segoe UI", 8, "bold"), bd=0,
+        ).pack(fill="x")
+
         speed_row = tk.Frame(self.qa_frame, bg=self.bg)
         speed_row.pack(fill="x")
         tk.Label(speed_row, text="Speed:", bg=self.bg, fg=self.muted, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 6))
@@ -292,7 +361,7 @@ class StealthOverlayApp:
             self.speed_buttons[sp_key] = sbtn
 
         self.status_var = tk.StringVar(
-            value="Ctrl+Alt: H Hide · S Snap · T Text · V Vision · A Auto · X Stop · C Copy | Ctrl+Space Speed"
+            value="Ctrl+; Hide/Show · Ctrl+\\ Auto · Ctrl+] Stop · Ctrl+Space Human | Ctrl+Alt: S/T/V/W/C"
         )
         tk.Label(
             self.root, textvariable=self.status_var, bg=self.bg, fg=self.muted,
@@ -381,10 +450,13 @@ class StealthOverlayApp:
         self.send_command("qa_speed", speed=speed)
 
     def send_command(self, command: str, reveal: bool = False, speed: str | None = None) -> None:
+        if command == "qa_stop":
+            self.typing_stop.set()
         if reveal and not self.overlay_visible:
             self.toggle_visibility()
-        self.status_var.set(f"Sending {command} ({self.selected_mode.upper()}) to active Chrome tab...")
+        self.status_var.set(f"Sending {command} ({self.selected_mode.upper()})...")
         lang = self._selected_language()
+        baseline_ts = self.last_updated_at
 
         def worker() -> None:
             try:
@@ -394,8 +466,49 @@ class StealthOverlayApp:
                 )
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     resp.read()
+                if command in ("scan_text", "scan_vision"):
+                    threading.Timer(
+                        1.8,
+                        lambda: self.root.after(0, lambda: self._fallback_screen_if_no_chrome(baseline_ts)),
+                    ).start()
             except Exception as exc:
                 self.root.after(0, lambda: self.status_var.set(f"Command failed: {exc}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _fallback_screen_if_no_chrome(self, baseline_ts: float) -> None:
+        if self.last_updated_at == baseline_ts and not self.busy:
+            self.status_var.set(f"No Chrome tab reply — solving {self.selected_mode.upper()} from screen...")
+            self.capture_and_solve()
+
+    def type_into_active_app(self) -> None:
+        text = (self.last_code or self.output.get("1.0", "end-1c")).strip()
+        if not text or self.typing_active:
+            return
+        self.typing_stop.clear()
+        self.typing_active = True
+        speed = self.speed_var.get()
+        self.status_var.set(f"Typing into active app ({speed})... Ctrl+Alt+X to stop")
+
+        def worker() -> None:
+            import time
+            try:
+                wait_for_modifiers_release()
+                time.sleep(0.1)
+                for idx, ch in enumerate(text):
+                    if self.typing_stop.is_set():
+                        break
+                    if ch == "\r":
+                        continue
+                    send_unicode_char(ch)
+                    if speed == "human":
+                        delay = 0.34 + (((idx * 53) % 120) / 1000.0) + (0.2 if ch == "\n" else 0.0)
+                        time.sleep(delay)
+                    elif speed == "present":
+                        time.sleep(0.015)
+            finally:
+                self.typing_active = False
+                self.root.after(0, lambda: self.status_var.set("Typing stopped." if self.typing_stop.is_set() else "Done typing."))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -457,16 +570,18 @@ class StealthOverlayApp:
         def loop() -> None:
             user32 = ctypes.windll.user32
             mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
+            mods_ctrl = MOD_CONTROL | MOD_NOREPEAT
             user32.RegisterHotKey(None, HOTKEY_CAPTURE, mods, ord("S"))
-            user32.RegisterHotKey(None, HOTKEY_TOGGLE, mods, ord("H"))
+            user32.RegisterHotKey(None, HOTKEY_TOGGLE, mods_ctrl, VK_SEMICOLON)
             user32.RegisterHotKey(None, HOTKEY_COPY, mods, ord("C"))
             user32.RegisterHotKey(None, HOTKEY_SCAN_TEXT, mods, ord("T"))
             user32.RegisterHotKey(None, HOTKEY_SCAN_VISION, mods, ord("V"))
             user32.RegisterHotKey(None, HOTKEY_QA_SOLVE, mods, ord("4"))
             user32.RegisterHotKey(None, HOTKEY_QA_SELECT, mods, ord("3"))
-            user32.RegisterHotKey(None, HOTKEY_QA_AUTO, mods, ord("A"))
-            user32.RegisterHotKey(None, HOTKEY_QA_STOP, mods, ord("X"))
-            user32.RegisterHotKey(None, HOTKEY_SPEED, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE)
+            user32.RegisterHotKey(None, HOTKEY_QA_AUTO, mods_ctrl, VK_BACKSLASH)
+            user32.RegisterHotKey(None, HOTKEY_QA_STOP, mods_ctrl, VK_RBRACKET)
+            user32.RegisterHotKey(None, HOTKEY_TYPE_APP, mods, ord("W"))
+            user32.RegisterHotKey(None, HOTKEY_SPEED, mods_ctrl, VK_SPACE)
             msg = wintypes.MSG()
             try:
                 while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
@@ -490,13 +605,15 @@ class StealthOverlayApp:
                             self.root.after(0, lambda: self.send_command("qa_start" if "IDLE" in self.qa_state_var.get() or "COMPLETED" in self.qa_state_var.get() or "STOPPED" in self.qa_state_var.get() else "qa_pause"))
                         elif hotkey_id == HOTKEY_QA_STOP:
                             self.root.after(0, lambda: self.send_command("qa_stop"))
+                        elif hotkey_id == HOTKEY_TYPE_APP:
+                            self.root.after(0, self.type_into_active_app)
                         elif hotkey_id == HOTKEY_SPEED:
                             self.root.after(0, self.set_human_speed)
             finally:
                 for hid in (
                     HOTKEY_CAPTURE, HOTKEY_TOGGLE, HOTKEY_COPY, HOTKEY_SCAN_TEXT,
                     HOTKEY_SCAN_VISION, HOTKEY_QA_SOLVE, HOTKEY_QA_SELECT,
-                    HOTKEY_QA_AUTO, HOTKEY_QA_STOP, HOTKEY_SPEED,
+                    HOTKEY_QA_AUTO, HOTKEY_QA_STOP, HOTKEY_TYPE_APP, HOTKEY_SPEED,
                 ):
                     user32.UnregisterHotKey(None, hid)
 
@@ -537,7 +654,12 @@ class StealthOverlayApp:
                 buf = io.BytesIO()
                 img.save(buf, format="PNG")
                 data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-                payload_req = {"image": data_url, "prompt": prompt, "url": "desktop://overlay"}
+                payload_req = {
+                    "image": data_url,
+                    "prompt": "" if prompt == "Solve cleanly" else prompt,
+                    "url": "desktop://overlay",
+                    "mode": self.selected_mode,
+                }
                 if lang:
                     payload_req["language"] = lang
                 body = json.dumps(payload_req).encode("utf-8")
